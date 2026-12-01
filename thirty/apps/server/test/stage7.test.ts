@@ -59,8 +59,8 @@ it('показывает декабрьские сообщения и перек
   await start(340);
   const welcome = calls.at(-1)!;
   expect(welcome).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-welcome-december-2026\.jpg$/) } });
-  expect(welcome.body.caption).toContain('спокойно подготовить себя и свою жизнь к 2027 году');
-  expect(welcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a>');
+  expect(welcome.body.caption).toContain('<b>спокойно подготовить себя и свою жизнь к 2027 году</b>');
+  expect(welcome.body.caption).toContain('<b>ОТКРЫВАЙ <a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a></b>');
   expect(welcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
 
   clock.set('2026-12-14T20:52:00Z');
@@ -74,7 +74,8 @@ it('показывает декабрьские сообщения и перек
   expect(click.statusCode).toBe(200);
   const join = calls.at(-1)!;
   expect(join).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-join-december-2026\.jpg$/) } });
-  expect(join.body.caption).toContain('33₽/день 🤯😍 (999₽/мес)');
+  expect(join.body.caption).toContain('<b>ВХОД СЕЙЧАС — ВСЕГО 33₽/день 🤯😍 (999₽/мес)</b>');
+  expect(join.body.caption).toContain('<b>ЖМИ КНОПКУ НИЖЕ:</b>');
   expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
 
   clock.set('2026-12-14T20:59:00Z');

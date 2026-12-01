@@ -472,6 +472,11 @@ function render(text: string, vars: Record<string, string | number>, keepUnknown
   return text.replace(/\{(\w+)\}/g, (m, k) => (vars[k] === undefined ? (keepUnknown ? m : '') : escHtml(String(vars[k]))));
 }
 
+function fitsPhotoCaption(html: string) {
+  // Telegram applies the caption limit after parsing HTML formatting.
+  return html.replace(/<[^>]+>/g, '').length <= 1024;
+}
+
 export function imageUrlOf(url: string | null | undefined) {
   return url ? url.replace('{public_url}', config.PUBLIC_URL.replace(/\/$/, '')) : null;
 }
@@ -577,7 +582,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
   try {
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
     const image = imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null));
-    if (image && text.length <= 1024) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
+    if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) await tg('sendPhoto', { chat_id: Number(userId), photo: image });
       await tg('sendMessage', { chat_id: Number(userId), text, parse_mode: 'HTML', reply_markup: markup });
@@ -838,7 +843,7 @@ export async function handleUpdate(update: TgUpdate) {
     if (myStart < today) myStart = userMarketingStart(today);
     const left = Math.round((Date.parse(`${myStart}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
     const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { start_date: humanDate(myStart).toUpperCase(), days_left: daysLeftText(left), rules_url: links.rules_url }, true);
-    if (image && text.length <= 1024) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
+    if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image });
       await tg('sendMessage', { chat_id: msg.chat.id, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
