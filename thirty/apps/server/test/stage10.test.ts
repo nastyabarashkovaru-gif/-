@@ -256,6 +256,22 @@ describe('заменить бадди самой участницей', () => {
 });
 
 describe('организатор в потоке наблюдателем', () => {
+  it('может открыть главную с черновиком анкеты и без постановки в подбор бадди', async () => {
+    clock.set('2026-11-02T09:00:00Z');
+    const regular = await grantMembership(759, '2026-11-01');
+    const draft = await grantMembership(760, '2026-11-01');
+    const { addObserver } = await import('../src/modules/observers');
+    await addObserver(760n);
+    await prisma.flowMembership.update({ where: { id: draft.id }, data: { status: 'reserved' } });
+    const goal = await prisma.goal.create({ data: { membershipId: draft.id, category: 'habits', title: 'Черновик цели', successCriterion: '' } });
+
+    expect((await api('GET', '/api/me', 760)).body).toMatchObject({ observer: true, membership: { id: draft.id, status: 'reserved' } });
+    expect((await api('GET', '/api/home', 760)).body).toMatchObject({ state: 'waiting', goals: [{ id: goal.id }] });
+    expect((await api('GET', '/api/home', 759)).body).toMatchObject({ state: 'registration', membership: { id: regular.id } });
+    expect((await api('POST', '/api/buddy/mode', 760, { mode: 'auto' })).body.code).toBe('observer');
+    expect(await prisma.flowMembership.findUniqueOrThrow({ where: { id: draft.id } })).toMatchObject({ status: 'reserved', goalsLockedAt: null, buddyMode: null, buddyQueuedAt: null });
+  });
+
   it('видит поток изнутри, но без бадди, рейтинга и списка участниц; в выручку не идёт', async () => {
     clock.set('2026-11-02T09:00:00Z');
     for (const id of [751, 752]) await grantMembership(id, '2026-11-01');

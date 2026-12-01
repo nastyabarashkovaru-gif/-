@@ -16,6 +16,7 @@ import { track } from '../modules/analytics';
 import { buddyCard } from '../modules/buddy';
 import { correctTask, taskCorrectionFrom } from '../modules/taskCorrection';
 import { freezeOptions, freezeOwn, resumeChallenge, resumeOwn } from '../modules/freeze';
+import { observerIds } from '../modules/observers';
 
 export async function memberRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireUser);
@@ -154,9 +155,10 @@ export async function memberRoutes(app: FastifyInstance) {
     const prevStats = prev ? await memberStats(prev.id, prev.flow) : null;
     const today = await prisma.dailyReport.findUnique({ where: { membershipId_date: { membershipId: m.id, date: toDbDate(info.today) } } });
     const tariff = await prisma.tariff.findUnique({ where: { id: m.tariffId } });
+    const needsRegistration = m.status === 'reserved' && !(await observerIds()).has(String(user.id));
     return jsonSafe({
       // Анкету открываем только для незаполненного участия — иначе главная и анкета перекидывали бы друг на друга
-      state: m.status === 'reserved' ? 'registration' : info.phase === 'upcoming' ? 'waiting' : info.phase === 'finished' || m.status === 'finished' ? 'finished' : m.status === 'active' ? 'active' : 'waiting',
+      state: needsRegistration ? 'registration' : info.phase === 'upcoming' ? 'waiting' : info.phase === 'finished' || m.status === 'finished' ? 'finished' : m.status === 'active' ? 'active' : 'waiting',
       membership: { id: m.id, status: m.status, finalSubmittedAt: m.finalSubmittedAt },
       flow: info,
       freeze: freezeOptions(m, Boolean(today)),
