@@ -1,6 +1,7 @@
 export const DECEMBER_SALES_OPEN = '2026-12-01';
 export const DECEMBER_START = '2026-12-14';
 export const DECEMBER_STARTS = [DECEMBER_SALES_OPEN, '2026-12-05', '2026-12-09', DECEMBER_START];
+export const JANUARY_FIRST_START = '2027-01-01';
 export const JANUARY_START = '2027-01-11';
 
 const messages = {
