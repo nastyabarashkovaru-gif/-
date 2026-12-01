@@ -212,10 +212,7 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
   const feedback = reason.trim();
 
   const continueCancellation = async () => {
-    if (!feedback) {
-      setFeedbackDone(true);
-      return;
-    }
+    if (!feedback || busy) return;
     setBusy(true);
     try {
       await api('/api/subscription/cancel-feedback', { body: { reason: feedback } });
@@ -229,9 +226,10 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
 
   // «Отменить подписку окончательно» (14.11): автопродление отключается сразу, без перехода в поддержку
   const cancelNow = async () => {
+    if (!feedbackDone || !feedback || busy) return;
     setBusy(true);
     try {
-      const r = await api<{ paidUntil: string }>('/api/subscription/cancel', { body: { reason: feedback || undefined } });
+      const r = await api<{ paidUntil: string }>('/api/subscription/cancel', { body: { reason: feedback } });
       setUntil(String(r.paidUntil).slice(0, 10));
       setStep(5);
     } catch (e) {
@@ -308,13 +306,13 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
             <>
               <label className="field">
                 <span>Опишите, почему хотите отказаться от подписки</span>
-                <textarea className="textarea" rows={4} placeholder="Ваш ответ (необязательно)" maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+                <textarea className="textarea" rows={4} placeholder="Ваш ответ" required maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} />
               </label>
-              <button className="btn btn-primary" disabled={busy} onClick={continueCancellation}>{busy ? 'Отправляем…' : feedback ? 'Отправить обратную связь' : 'Продолжить без ответа'}</button>
+              <button className="btn btn-primary btn-cancel-feedback" disabled={!feedback || busy} onClick={continueCancellation}>{busy ? 'Отправляем…' : 'Отправить'}</button>
             </>
           ) : (
             <>
-              {feedback && <div className="banner ok center">Спасибо! Мы прочитаем каждое слово 💜</div>}
+              <div className="banner ok center">Спасибо! Мы прочитаем каждое слово 💜</div>
               <div style={{ background: 'var(--bg)', borderRadius: 16, padding: 14 }}>
                 <span className="row h3" style={{ gap: 8 }}><Headphones size={18} color="var(--accent)" />Наша поддержка на связи</span>
                 <div className="muted small" style={{ marginTop: 6 }}>Если остались вопросы по подписке — <button className="link-btn" style={{ display: 'inline', padding: 0, fontSize: 'inherit' }} onClick={() => openTelegram(me?.support ?? 'https://t.me/barashkova_a')}>напиши нам</button>, команда поможет.</div>

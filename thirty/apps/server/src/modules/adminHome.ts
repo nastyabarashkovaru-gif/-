@@ -4,6 +4,7 @@ import { clock } from '../clock';
 import { prisma } from '../db';
 import { getSetting } from '../settings';
 import { LIVE_STATUSES } from './billing';
+import { observerIds } from './observers';
 import { displayName } from './users';
 
 /**
@@ -328,8 +329,8 @@ export async function homeRetention(r: DayRange) {
   const today = localDate(clock.now(), zone);
   const thisMonth = `${today.slice(0, 7)}-01` as ISODate;
   const pays = await prisma.payment.findMany({
-    where: { status: 'paid', test: false, kind: { in: ['initial', 'renewal', 'debt', 'upgrade'] }, coversFromFlow: { not: null }, months: { not: null } },
-    select: { userId: true, coversFromFlow: true, months: true, kind: true },
+    where: { status: 'paid', test: false, needsRefund: false, amount: { gt: 0 }, kind: { in: ['initial', 'renewal', 'debt', 'upgrade'] }, coversFromFlow: { not: null }, months: { gt: 0 } },
+    select: { userId: true, coversFromFlow: true, months: true },
   });
   const covered = new Map<string, Set<ISODate>>();
   const blocks: { user: string; last: ISODate }[] = [];
@@ -400,12 +401,37 @@ export async function homeMembers(flowId?: string) {
   const flows = await prisma.flow.findMany({ orderBy: { startsOn: 'desc' }, take: 24 });
   const current = flows.find((f) => fromDbDate(f.startsOn) <= today && today < addMonths(fromDbDate(f.startsOn), 1));
   const flow = flows.find((f) => f.id === flowId) ?? current ?? flows[0];
-  const total = (await prisma.flowMembership.groupBy({ by: ['userId'], where: { status: { not: 'revoked' } } })).length;
-  const activeNow = current ? await prisma.flowMembership.count({ where: { flowId: current.id, status: 'active' } }) : 0;
+  const observers = [...(await observerIds())].map((id) => BigInt(id));
+  const participation = await prisma.flowMembership.findMany({
+    where: {
+      status: { not: 'revoked' },
+      user: { deletedAt: null },
+      userId: { notIn: observers },
+      OR: [{ subscriptionId: null }, { subscription: { test: false } }],
+    },
+    select: { userId: true, status: true },
+    orderBy: { flow: { startsOn: 'asc' } },
+  });
+  const monthsByUser = new Map<bigint, { started: number; active: number }>();
+  for (const { userId, status } of participation) {
+    const months = monthsByUser.get(userId) ?? { started: 0, active: 0 };
+    if (status === 'active' || status === 'finished') months.started++;
+    if (status === 'active') months.active = months.started;
+    monthsByUser.set(userId, months);
+  }
+  const activeByMonth = [0, 0, 0];
+  let activeNow = 0;
+  for (const { active } of monthsByUser.values()) {
+    if (!active) continue;
+    while (activeByMonth.length < active) activeByMonth.push(0);
+    activeByMonth[active - 1]++;
+    activeNow++;
+  }
+  const total = monthsByUser.size;
   const nextStart = addMonths(`${today.slice(0, 7)}-01` as ISODate, 1);
   const nextFlow = flows.find((f) => fromDbDate(f.startsOn) === nextStart);
   const upcoming = nextFlow ? await prisma.flowMembership.count({ where: { flowId: nextFlow.id, status: { not: 'revoked' } } }) : 0;
-  if (!flow) return { flows: [], flow: null, total, activeNow, upcoming };
+  if (!flow) return { flows: [], flow: null, total, activeNow, activeByMonth, upcoming };
   const ms = await prisma.flowMembership.findMany({ where: { flowId: flow.id, status: { not: 'revoked' } }, include: { goals: { select: { finalOutcome: true } } } });
   const lb = await prisma.leaderboardEntry.findMany({ where: { flowId: flow.id } });
   const started = ms.filter((m) => ['active', 'finished'].includes(m.status));
@@ -414,7 +440,7 @@ export async function homeMembers(flowId?: string) {
   return {
     flows: flows.map((f) => ({ id: f.id, title: f.title, startsOn: fromDbDate(f.startsOn) })),
     flow: { id: flow.id, title: flow.title, startsOn: fromDbDate(flow.startsOn), status: flow.status },
-    total, activeNow, upcoming,
+    total, activeNow, activeByMonth, upcoming,
     inFlow: ms.length,
     started: started.length,
     finished: ms.filter((m) => m.status === 'finished').length,

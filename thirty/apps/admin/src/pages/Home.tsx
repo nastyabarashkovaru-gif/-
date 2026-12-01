@@ -434,58 +434,59 @@ function Retention({ d }: { d: any }) {
 
 /* ───────── 7. Участники ───────── */
 
-function Members() {
-  const [flowId, setFlowId] = useState('');
-  const s = useLoad(() => api(`/admin-api/home/members${flowId ? `?flowId=${flowId}` : ''}`), [flowId]);
+type MemberMetrics = { total: number; activeNow: number; activeByMonth: number[] };
+type RenewalMetrics = { due: number; renewed: number; renewedPct: number | null };
+
+function Members({ members, renewals }: {
+  members: ReturnType<typeof useLoad<MemberMetrics>>;
+  renewals: ReturnType<typeof useLoad<RenewalMetrics>>;
+}) {
   return (
     <section className="block">
       <h2>Участники клуба</h2>
-      <Block s={s} h={200}>{(d: any) => (
+      <Block s={members}>{(d) => (
         <>
           <div className="mini-grid">
-            <div><span>Всего участников</span><b>{num(d.total)}</b></div>
+            <div><span>Всего участников</span><b>{num(d.total)}</b><em>За всё время</em></div>
             <div><span>Сейчас участвуют</span><b>{num(d.activeNow)}</b></div>
-            <div><span>Начнут следующий поток</span><b>{num(d.upcoming)}</b></div>
           </div>
-          {d.flow && (
-            <>
-              <label className="f">Поток
-                <select value={d.flow.id} onChange={(e) => setFlowId(e.target.value)}>{d.flows.map((f: any) => <option key={f.id} value={f.id}>{f.title}</option>)}</select>
-              </label>
-              <div className="mini-grid">
-                <div><span>В потоке</span><b>{num(d.inFlow)}</b></div>
-                <div><span>Завершили челлендж</span><b>{num(d.finished)}</b></div>
-                <div><span>С пропусками отчётов</span><b>{num(d.withMisses)}</b></div>
-                <div><span>Без пропусков</span><b>{num(d.perfect)}</b><em>{pctf(d.perfectPct)} начавших</em></div>
-              </div>
-              <div className="goal-card">
-                <span>Достигли цели</span>
-                <b>{num(d.achieved)}</b>
-                <em>{d.assessed ? `${pctf(d.achievedPct)} от ${num(d.assessed)} ${plural(d.assessed, 'участницы', 'участниц', 'участниц')}, подводивших итоги` : 'итоги ещё не подводили'}</em>
-              </div>
-            </>
-          )}
+          <h3>Какой месяц сейчас проходят</h3>
+          <div className="mini-grid">
+            {d.activeByMonth.map((count, i) => <div key={i}><span>{i + 1}-й месяц</span><b>{num(count)}</b></div>)}
+          </div>
         </>
+      )}</Block>
+      <Block s={renewals}>{(d) => (
+        <div className="mini-grid">
+          <div style={{ gridColumn: '1 / -1' }}>
+            <span>Продлили участие</span>
+            <b>{pctf(d.renewedPct)}</b>
+            <em>{d.due ? `${num(d.renewed)} из ${num(d.due)} завершившихся оплаченных периодов` : 'В выбранных месяцах оплаченные периоды ещё не закончились'}</em>
+          </div>
+        </div>
       )}</Block>
     </section>
   );
 }
 
-/** Аналитика (ТЗ 14.11): период → карта сообщений бота → выручка и прибыль. Больше ничего. */
+/** Аналитика: участники и продления, карта сообщений бота, выручка и прибыль. */
 export function Home() {
   const [p, setP] = usePeriod();
   const q = periodQuery(p);
   const map = useLoad(() => api(`/admin-api/home/map?${q}`), [q]);
   const money = useLoad(() => api(`/admin-api/home/profit?${q}`), [q]);
   const conv = useLoad(() => api(`/admin-api/home/conversion?${q}`), [q]);
+  const members = useLoad(() => api<MemberMetrics>('/admin-api/home/members'));
+  const renewals = useLoad(() => api<RenewalMetrics>(`/admin-api/home/retention?${q}`), [q]);
   return (
     <div className="fm-page">
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
         <h1 className="page-title">Аналитика</h1>
         {/* Данные не обновляются сами — только по этой кнопке или при смене периода */}
-        <button className="chip" onClick={() => { map.reload(); money.reload(); conv.reload(); }} disabled={map.loading || money.loading}>{map.loading || money.loading ? 'Обновляю…' : '↻ Обновить'}</button>
+        <button className="chip" onClick={() => { map.reload(); money.reload(); conv.reload(); members.reload(); renewals.reload(); }} disabled={map.loading || money.loading}>{map.loading || money.loading ? 'Обновляю…' : '↻ Обновить'}</button>
       </div>
       <PeriodPicker value={p} onChange={setP} />
+      <Members members={members} renewals={renewals} />
       {map.error ? <div className="fm-empty">Не получилось загрузить карту: {String(map.error)}</div> : !map.data ? <div className="fm-map fm-loading">Собираю карту…</div> : <FunnelMap data={map.data} />}
       {conv.data && (
         <div className="fm-conv">
