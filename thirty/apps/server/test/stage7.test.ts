@@ -42,14 +42,15 @@ async function start(id: number) {
   await app.inject({ method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret }, payload: { message: { message_id: 1, chat: { id, type: 'private' }, from: { id, first_name: 'Аня' }, text: '/start' } } });
 }
 
-it('показывает декабрьские сообщения и переключает набор с 14 декабря на 11 января по Москве', async () => {
+it('показывает декабрьские сообщения и переключает набор на 1 и 11 января по Москве', async () => {
   const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
-  expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
-    '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-11', '2027-01-11', '2027-01-14',
+  expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
+    '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-01', '2027-01-01', '2027-01-01', '2027-01-11', '2027-01-11', '2027-01-14',
   ]);
   const promo = await prisma.promo.findUniqueOrThrow({ where: { code: 'СТАРТ' } });
   expect(await promoWindow(promo, new Date('2026-12-13T09:00:00Z'))).not.toBeNull();
   expect(await promoWindow(promo, new Date('2026-12-17T09:00:00Z'))).toBeNull();
+  expect(await promoWindow(promo, new Date('2026-12-31T09:00:00Z'))).not.toBeNull();
   expect(await promoWindow(promo, new Date('2027-01-10T09:00:00Z'))).not.toBeNull();
 
   clock.set('2026-11-30T20:59:00Z');
@@ -87,6 +88,9 @@ it('показывает декабрьские сообщения и перек
   clock.set('2026-12-14T21:00:00Z');
   await start(342);
   expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
+  expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 1 ЯНВАРЯ');
+  clock.set('2027-01-01T21:00:00Z');
+  await start(343);
   expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 11 ЯНВАРЯ');
 });
 

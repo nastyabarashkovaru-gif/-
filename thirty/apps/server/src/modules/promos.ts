@@ -6,7 +6,7 @@ import { prisma } from '../db';
 import { badRequest, conflict, notFound } from '../http';
 import { getSetting } from '../settings';
 import { track } from './analytics';
-import { DECEMBER_SALES_OPEN, DECEMBER_STARTS, JANUARY_START } from './decemberCampaign';
+import { DECEMBER_SALES_OPEN, DECEMBER_STARTS, JANUARY_FIRST_START, JANUARY_START } from './decemberCampaign';
 
 /**
  * Промокоды возвращают первоначальные акционные цены: открывают окно цены (PriceOffer kind=promo)
@@ -35,7 +35,9 @@ export const MARKETING_START_MOVED: Record<string, ISODate> = { '2026-11-23': '2
 export const MARKETING_START_CLOSED: Record<string, string> = { '2026-11-19': '2026-11-19T16:18:00Z' };
 
 export function nextMarketingStart(today: ISODate, at: Date = clock.now()): ISODate {
-  if (today >= DECEMBER_SALES_OPEN && today <= JANUARY_START) return DECEMBER_STARTS.find((start) => start >= today) ?? JANUARY_START;
+  if (today >= DECEMBER_SALES_OPEN && today <= JANUARY_START) {
+    return DECEMBER_STARTS.find((start) => start >= today) ?? (today <= JANUARY_FIRST_START ? JANUARY_FIRST_START : JANUARY_START);
+  }
   if (today <= MARKETING_START_ANCHOR && !Object.values(MARKETING_START_MOVED).some((d) => d < MARKETING_START_ANCHOR)) return MARKETING_START_ANCHOR;
   const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${MARKETING_START_ANCHOR}T00:00:00Z`)) / 86_400_000);
   const k0 = Math.max(0, Math.floor(days / MARKETING_START_EVERY) - 1);
