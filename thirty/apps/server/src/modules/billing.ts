@@ -10,6 +10,7 @@ import { prisma, serializable, isUniqueViolation, type Tx } from '../db';
 import { badRequest, conflict, forbidden, HttpError, notFound } from '../http';
 import { getSetting } from '../settings';
 import { paymentProvider } from '../payments';
+import { sharesCloudPaymentsTerminal } from '../payments/cloudpayments';
 import type { ParsedWebhook, SubscriptionRef } from '../payments/types';
 import { ensureFlow } from './flows';
 import { redeemOnPayment } from './promos';
@@ -23,6 +24,29 @@ export const LIVE_STATUSES = ['prestart', 'active', 'past_due', 'canceled_at_per
 
 export function isGatewayCheckout(payment: Pick<Payment, 'paymentUrl'>) {
   return Boolean(payment.paymentUrl && new URLSearchParams(payment.paymentUrl.split('?')[1]).get('terminal') === 'gateway');
+}
+
+const isGatewaySubscription = (sub: Pick<Subscription, 'providerCustomer'>) =>
+  Boolean((sub.providerCustomer as SubscriptionRef['customer'] | null)?.cloudPaymentsGateway);
+
+/** For a shared terminal, retain the original processing path and event key for legacy payments. */
+export async function isGatewayNotification(event: ParsedWebhook) {
+  if (!sharesCloudPaymentsTerminal() || event.status === 'refunded') return true;
+  if (event.paymentId) {
+    const order = await prisma.payment.findUnique({ where: { id: event.paymentId }, select: { paymentUrl: true } });
+    if (order) return isGatewayCheckout(order);
+  }
+  if (!event.providerSubscriptionId) return false;
+  const account = event.customer.accountId;
+  const known = await prisma.subscription.findMany({ where: { providerSubscriptionId: event.providerSubscriptionId, priceVariant: { not: 'tribute' } }, select: { userId: true, providerCustomer: true }, orderBy: { createdAt: 'desc' } });
+  const subscription = known.find((row) => row.userId.toString() === account) ?? known[0];
+  if (subscription) return isGatewaySubscription(subscription);
+  if (!account || !/^\d+$/.test(account)) return false;
+  const userId = BigInt(account);
+  const pending = await prisma.payment.findMany({ where: { userId, kind: { in: ['initial', 'upgrade', 'debt'] }, status: 'pending' }, select: { paymentUrl: true } });
+  if (pending.some(isGatewayCheckout)) return true;
+  const unlinked = await prisma.subscription.findFirst({ where: { userId, providerSubscriptionId: null, priceVariant: { not: 'tribute' }, status: { in: [...LIVE_STATUSES] } }, select: { providerCustomer: true }, orderBy: { createdAt: 'desc' } });
+  return unlinked ? isGatewaySubscription(unlinked) : false;
 }
 
 // ───────────── Персональное предложение (таймер 3 часа) ─────────────
@@ -433,13 +457,12 @@ export async function syncChargeDate(subscriptionId: string) {
 
 async function findSubscriptionForEvent(p: ParsedWebhook) {
   if (!p.providerSubscriptionId) return null;
-  const isGateway = (sub: Pick<Subscription, 'providerCustomer'>) => Boolean((sub.providerCustomer as SubscriptionRef['customer'] | null)?.cloudPaymentsGateway);
   const known = await prisma.subscription.findMany({ where: { providerSubscriptionId: p.providerSubscriptionId, priceVariant: { not: 'tribute' } }, include: { tariff: true }, orderBy: { createdAt: 'desc' } });
-  const subs = known.filter((s) => isGateway(s) === Boolean(p.customer.cloudPaymentsGateway));
+  const subs = known.filter((s) => isGatewaySubscription(s) === Boolean(p.customer.cloudPaymentsGateway));
   // CloudPayments: у каждого покупателя своя подписка; если её id ещё не известен — привязываем по AccountId (tg id)
   if (!known.length && p.customer.accountId && /^\d+$/.test(p.customer.accountId)) {
     const sub = await prisma.subscription.findFirst({ where: { userId: BigInt(p.customer.accountId), providerSubscriptionId: null, priceVariant: { not: 'tribute' }, status: { in: [...LIVE_STATUSES] } }, include: { tariff: true }, orderBy: { createdAt: 'desc' } });
-    if (sub && isGateway(sub) === Boolean(p.customer.cloudPaymentsGateway)) {
+    if (sub && isGatewaySubscription(sub) === Boolean(p.customer.cloudPaymentsGateway)) {
       const linked = await prisma.subscription.update({ where: { id: sub.id }, data: { providerSubscriptionId: p.providerSubscriptionId, providerCustomer: { ...(sub.providerCustomer as object), ...p.customer } }, include: { tariff: true } });
       await syncChargeDate(linked.id);
       return linked;
@@ -555,11 +578,12 @@ async function handleGatewayRefund(p: ParsedWebhook) {
   if (typeof original !== 'string' || !/^\d+$/.test(original) || p.raw.OperationType !== 'Refund') return { ignored: 'unknown_refund' };
   const payment = await prisma.payment.findUnique({ where: { providerOrderId: `cp:${original}` }, include: { subscription: { select: { providerCustomer: true } } } });
   if (!payment) {
-    if (p.paymentId && isGatewayCheckout((await prisma.payment.findUnique({ where: { id: p.paymentId } })) ?? { paymentUrl: null })) throw new HttpError(503, 'awaiting_original_payment');
+    const order = p.paymentId ? await prisma.payment.findUnique({ where: { id: p.paymentId } }) : null;
+    if (order && (isGatewayCheckout(order) || sharesCloudPaymentsTerminal())) throw new HttpError(503, 'awaiting_original_payment');
     return { ignored: 'unknown_refund' };
   }
-  const gatewayPayment = payment.kind === 'renewal' ? Boolean((payment.subscription?.providerCustomer as SubscriptionRef['customer'] | null)?.cloudPaymentsGateway) : isGatewayCheckout(payment);
-  if (!gatewayPayment || p.amount !== payment.amount) return { ignored: 'partial_or_foreign_refund' };
+  const gatewayPayment = payment.kind === 'renewal' ? Boolean(payment.subscription && isGatewaySubscription(payment.subscription)) : isGatewayCheckout(payment);
+  if ((!gatewayPayment && !sharesCloudPaymentsTerminal()) || p.amount !== payment.amount) return { ignored: 'partial_or_foreign_refund' };
   return markRefunded(payment.id, 'provider');
 }
 

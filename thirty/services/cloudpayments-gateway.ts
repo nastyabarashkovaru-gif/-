@@ -81,7 +81,7 @@ async function provider(path: string, body: object) {
   return result.Model;
 }
 
-async function setNotifications() {
+async function setNotifications(reuseTerminal: boolean) {
   if (!publicOrigin || new URL(publicOrigin).protocol !== 'https:') throw new Error('gateway_origin_unconfigured');
   const check = await provider('/site/notifications/check/get', {});
   if (check?.IsEnabled === true && (check.Address !== new URL('/cloudpayments/check', publicOrigin).href || check.HttpMethod !== 'POST' || check.Encoding !== 'UTF8' || check.Format !== 'CloudPayments')) {
@@ -90,7 +90,10 @@ async function setNotifications() {
   const kinds = ['pay', 'fail', 'recurrent', 'refund'];
   const addresses = kinds.map((kind) => new URL(`/cloudpayments/${kind}`, publicOrigin).href);
   const current = await Promise.all(kinds.map((kind) => provider(`/site/notifications/${kind}/get`, {})));
-  if (current.some((m, i) => m?.IsEnabled === true && m.Address !== addresses[i])) throw new Error('terminal_already_has_other_notifications');
+  if (current.some((m, i) => {
+    const oldAddress = new URL(`/api/payments/cloudpayments/${kinds[i]}`, appOrigin).href;
+    return m?.IsEnabled === true && m.Address !== addresses[i] && !(reuseTerminal && m.Address === oldAddress);
+  })) throw new Error('terminal_already_has_other_notifications');
   for (const [i, kind] of kinds.entries()) {
     const config = { Address: addresses[i], IsEnabled: true, HttpMethod: 'POST', Encoding: 'UTF8', Format: 'CloudPayments' };
     if (Object.entries(config).some(([k, v]) => current[i]?.[k] !== v)) await provider(`/site/notifications/${kind}/update`, config);
@@ -105,8 +108,13 @@ async function operation(path: string, body: Buffer) {
     await provider('/test', {});
     return { publicId: cpPublicId };
   }
-  if (path === '/ops/configure-notifications') return { addresses: await setNotifications() };
   const data = JSON.parse(body.toString('utf8'));
+  if (path === '/ops/configure-notifications') return { addresses: await setNotifications(data.reusePublicId === cpPublicId) };
+  if (path === '/ops/check-delivery') {
+    const code = await relay('check', 'application/json', Buffer.from('{}'));
+    if (code !== 10) throw new Error('unexpected_delivery_check_result');
+    return { deliveryVerified: true };
+  }
   if (!/^sc_[a-z0-9]{8,64}$/i.test(data.Id)) throw new Error('invalid_subscription');
   if (path === '/ops/cancel-subscription') {
     await provider('/subscriptions/cancel', { Id: data.Id });
@@ -120,7 +128,7 @@ async function operation(path: string, body: Buffer) {
   return {};
 }
 
-const ops = new Set(['/ops/test', '/ops/configure-notifications', '/ops/update-subscription', '/ops/cancel-subscription']);
+const ops = new Set(['/ops/test', '/ops/configure-notifications', '/ops/check-delivery', '/ops/update-subscription', '/ops/cancel-subscription']);
 const db = database ? new SQL({ url: database, max: 5, connectionTimeout: 8 }) : null;
 let ready = false;
 
