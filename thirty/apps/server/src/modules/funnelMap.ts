@@ -1,6 +1,7 @@
 import { addDays, startOfLocalDay, type ISODate } from '@thirty/domain';
 import { prisma } from '../db';
 import { getSetting } from '../settings';
+import { decemberBotMessage } from './decemberCampaign';
 import type { DayRange } from './adminHome';
 
 /**
@@ -160,7 +161,9 @@ export async function funnelMap(r: DayRange) {
   const { priceVars } = await import('../jobs/chains');
   const { nextMarketingStart } = await import('./promos');
   const { humanDate, localDate } = await import('@thirty/domain');
-  const sample: Record<string, string> = { ...(await priceVars()), start_date: humanDate(nextMarketingStart(localDate(new Date(), zone))), days_left: 'N дней' };
+  const now = new Date();
+  const today = localDate(now, zone);
+  const sample: Record<string, string> = { ...(await priceVars()), start_date: humanDate(nextMarketingStart(today, now)), days_left: 'N дней' };
   const fill = (txt: string) => txt.replace(/\{(\w+)\}/g, (m, k: string) => sample[k] ?? '…');
   const out = nodes.map((n) => {
     const tpl = t.get(n.key);
@@ -181,7 +184,7 @@ export async function funnelMap(r: DayRange) {
         paidPct: isPay && who ? Math.round(((payers ?? 0) / who) * 1000) / 10 : null,
       };
     });
-    const text = fill(strip(tpl?.text ?? ''));
+    const text = fill(strip(decemberBotMessage(n.key, today)?.text ?? tpl?.text ?? ''));
     return {
       key: n.key,
       col: n.col,

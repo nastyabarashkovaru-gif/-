@@ -112,7 +112,7 @@ export async function checkoutPreview(userId: bigint, tariffId: string, comeback
     offer = { active: true, msLeft: Math.max(0, back.expiresAt.getTime() - clock.now().getTime()) };
   }
   // Дата старта на экране оплаты — как в боте и в приложении после покупки (10.11): у новенькой ближайший старт
-  // (11.11, дальше каждые 4 дня), у продлевающей — начало оплаченного месяца
+  // по календарю, у продлевающей — начало оплаченного месяца
   const before = await prisma.flowMembership.count({ where: { userId, startsOn: { not: null }, status: { in: ['registered', 'active', 'finished'] } } });
   const { nextMarketingStart } = await import('./promos');
   const challengeStart = before ? plan.firstFlow : nextMarketingStart(localDate(clock.now(), tz));

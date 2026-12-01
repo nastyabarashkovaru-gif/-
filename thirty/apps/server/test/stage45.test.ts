@@ -51,6 +51,7 @@ const inChat = new Set<number>();
 
 describe('бот', () => {
   it('/start отвечает кнопкой web_app и разрешает писать; webhook проверяет секрет', async () => {
+    clock.set('2026-11-12T09:00:00Z');
     const app = await getApp();
     const upd = { message: { message_id: 1, chat: { id: 100, type: 'private' }, from: { id: 100, first_name: 'Аня' }, text: '/start ref_abc' } };
     expect((await app.inject({ method: 'POST', url: '/api/telegram/webhook', payload: upd })).statusCode).toBe(401);

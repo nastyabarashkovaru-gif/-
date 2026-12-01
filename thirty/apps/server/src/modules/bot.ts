@@ -4,6 +4,7 @@ import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
+import { decemberBotMessage } from './decemberCampaign';
 import { config } from '../config';
 import { setNotifier } from './notify';
 import { track } from './analytics';
@@ -566,10 +567,16 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
   const buttons = inlineButtons.map((button) => [button]);
   // Пустая переменная не оставляет лишних пустых строк
   const tributeText = config.BOT_TRIBUTE_ONLY && key === 'pay_retry' ? 'Оплата не завершилась. Попробуй оплатить участие через Tribute 👇🏼' : '';
-  const text = render(appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || tpl.text, vars).replace(/\n{3,}/g, '\n\n').trim();
+  let campaign;
+  if (key === 'welcome' || key === 'how_to_join') {
+    const { getSetting } = await import('../settings');
+    const { localDate } = await import('@thirty/domain');
+    campaign = decemberBotMessage(key, localDate(now, await getSetting('flow.timezone')));
+  }
+  const text = render(appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || tpl.text, vars).replace(/\n{3,}/g, '\n\n').trim();
   try {
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
-    const image = imageUrlOf(tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null));
+    const image = imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null));
     if (image && text.length <= 1024) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) await tg('sendPhoto', { chat_id: Number(userId), photo: image });
@@ -643,7 +650,11 @@ interface TgUpdate {
 /** Ссылки для кнопок: поддержка и лендинг (частые вопросы) */
 async function linkVars() {
   const { getSetting } = await import('../settings');
-  return { support_url: `https://t.me/${await getSetting('support.username')}`, faq_url: await getSetting('landing.url') };
+  return {
+    support_url: `https://t.me/${await getSetting('support.username')}`,
+    faq_url: await getSetting('landing.url'),
+    rules_url: `${config.PUBLIC_URL.replace(/\/$/, '')}/docs/${RULES_PDF}`,
+  };
 }
 
 /** Правила клуба PDF — отправляется через секунду после приветствия; file_id кэшируем, чтобы не загружать файл каждый раз */
@@ -811,8 +822,8 @@ export async function handleUpdate(update: TgUpdate) {
     await prisma.botMessageLog.create({ data: { userId, templateKey: 'welcome', dedupeKey: `welcome:${userId}`, status: 'sent', sentAt: clock.now() } }).catch((e) => {
       if (!isUniqueViolation(e)) throw e;
     });
-    const image = imageUrlOf(tpl?.imageUrl);
-    const markup = welcomeMarkup(tpl?.buttons, await linkVars(), safe);
+    const links = await linkVars();
+    const markup = welcomeMarkup(tpl?.buttons, links, safe);
     // Старт в приветствии (07.11): свой ближайший старт и сколько дней до закрытия входа — на день нажатия /start
     const { userMarketingStart, daysLeftText } = await import('./promos');
     const { getSetting } = await import('../settings');
@@ -821,12 +832,12 @@ export async function handleUpdate(update: TgUpdate) {
     const me = await prisma.user.findUnique({ where: { id: userId }, select: { createdAt: true, chainStartedAt: true } });
     const arrived = localDate(me?.chainStartedAt ?? me?.createdAt ?? clock.now(), tz);
     const today = localDate(clock.now(), tz);
+    const campaign = decemberBotMessage('welcome', today);
+    const image = imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl);
     let myStart = userMarketingStart(arrived);
     if (myStart < today) myStart = userMarketingStart(today);
     const left = Math.round((Date.parse(`${myStart}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
-    // «ЭТОТ ФАЙЛ» в тексте — ссылка на правила клуба (PDF на сайте приложения); отдельным файлом больше не шлём (14.11)
-    const rulesUrl = `${config.PUBLIC_URL.replace(/\/$/, '')}/docs/${RULES_PDF}`;
-    const text = render(tpl?.text ?? WELCOME_TEXT, { start_date: humanDate(myStart).toUpperCase(), days_left: daysLeftText(left), rules_url: rulesUrl }, true);
+    const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { start_date: humanDate(myStart).toUpperCase(), days_left: daysLeftText(left), rules_url: links.rules_url }, true);
     if (image && text.length <= 1024) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image });
