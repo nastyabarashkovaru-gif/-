@@ -768,6 +768,54 @@ describe('заморозка челленджа (18.11)', () => {
     expect(await prisma.taskOccurrence.count({ where: { taskId, windowEnd: { gte: new Date('2026-11-15T00:00:00Z') } } })).toBe(26);
     expect((await api('POST', '/api/reports', 4101, { items: [{ taskId, done: true }], mediaIds: [(await upload(4101)).body.id], publicAck: true })).status).toBe(200);
   });
+
+  it('самостоятельная пауза: 14 дней суммарно, ранний возврат и автоматическое продолжение', async () => {
+    clock.set('2026-11-01T09:00:00Z');
+    const m = await paidUser(4102);
+    await prisma.flowMembership.update({ where: { id: m.id }, data: { startsOn: new Date('2026-11-01') } });
+    await fixDaily(4102);
+    const subscription = await prisma.subscription.findFirstOrThrow({ where: { userId: 4102n } });
+    clock.set('2026-11-05T09:00:00Z');
+    await refreshFlowStatuses();
+    expect((await api('GET', '/api/home', 4102)).body.freeze).toMatchObject({ canFreeze: true, remainingDays: 14 });
+    expect((await api('POST', '/api/challenge/freeze', 4102, { days: 15 })).body.code).toBe('freeze_limit');
+    const attempts = await Promise.all([api('POST', '/api/challenge/freeze', 4102, { days: 3 }), api('POST', '/api/challenge/freeze', 4102, { days: 3 })]);
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 400]);
+    expect(attempts.find(({ status }) => status === 200)?.body).toMatchObject({ from: '2026-11-05', until: '2026-11-08' });
+
+    clock.set('2026-11-07T09:00:00Z');
+    expect((await api('POST', '/api/challenge/resume', 4102)).body).toMatchObject({ resumed: true, day: 5 });
+    expect((await api('GET', '/api/home', 4102)).body.freeze.remainingDays).toBe(12);
+    expect((await api('POST', '/api/challenge/freeze', 4102, { days: 13 })).body.code).toBe('freeze_limit');
+    expect((await api('POST', '/api/challenge/freeze', 4102, { days: 12 })).body.until).toBe('2026-11-19');
+    expect((await api('GET', '/api/home', 4102)).body.flow.day).toBe(4);
+
+    clock.set('2026-11-20T09:00:00Z');
+    const home = (await api('GET', '/api/home', 4102)).body;
+    expect(home.flow).toMatchObject({ paused: false, endsOn: '2026-12-14', day: 6 });
+    expect(home.freeze).toMatchObject({ remainingDays: 0, canFreeze: false });
+    expect((await prisma.subscription.findUniqueOrThrow({ where: { id: subscription.id } })).paidThroughFlow).toEqual(subscription.paidThroughFlow);
+  });
+
+  it('сданный отчёт сохраняется: пауза начинается завтра, запланированную паузу можно отменить', async () => {
+    clock.set('2026-11-01T09:00:00Z');
+    const m = await paidUser(4103);
+    await prisma.flowMembership.update({ where: { id: m.id }, data: { startsOn: new Date('2026-11-01') } });
+    const { taskId } = await fixDaily(4103);
+    clock.set('2026-11-05T09:00:00Z');
+    await refreshFlowStatuses();
+    expect((await api('POST', '/api/reports', 4103, { items: [{ taskId, done: true }], mediaIds: [(await upload(4103)).body.id], publicAck: true })).status).toBe(200);
+    expect((await api('POST', '/api/challenge/freeze', 4103, { days: 14 })).body).toMatchObject({ from: '2026-11-06', until: '2026-11-20' });
+    const scheduled = (await api('GET', '/api/home', 4103)).body;
+    expect(scheduled.freeze.scheduled).toEqual({ from: '2026-11-06', until: '2026-11-20' });
+    expect(scheduled.flow.paused).toBe(false);
+    expect(scheduled.todayReported).toBe(true);
+    expect((await api('POST', '/api/challenge/resume', 4103)).body.resumed).toBe(true);
+    const after = (await api('GET', '/api/home', 4103)).body;
+    expect(after.freeze).toMatchObject({ remainingDays: 14, canFreeze: true, scheduled: null });
+    expect(after.todayReported).toBe(true);
+    expect(await prisma.taskOccurrence.count({ where: { taskId, status: 'done' } })).toBe(1);
+  });
 });
 
 describe('напоминание «Анкета ещё не заполнена» (19.11)', () => {

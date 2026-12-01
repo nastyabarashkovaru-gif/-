@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { HeartHandshake, MessagesSquare, BookOpen, Rocket, ChevronRight, ChevronDown, ChevronUp, ArrowRight, CircleCheck, TrendingUp, ClipboardCheck, PenLine, Instagram, Copy, Download, Share2 } from 'lucide-react';
+import { HeartHandshake, MessagesSquare, BookOpen, Rocket, ChevronRight, ChevronDown, ChevronUp, ArrowRight, CircleCheck, TrendingUp, ClipboardCheck, PenLine, Instagram, Copy, Download, Share2, Snowflake } from 'lucide-react';
 import { api, demoKey } from '../../lib/api';
 import { formatMetric } from '../../lib/metric';
 import { AppBar, ErrorState, Loading, Screen, Sheet, errorText, humanDate, plural, toast, useLoad } from '../../ui';
@@ -36,6 +36,7 @@ interface HomeData {
   comparison: { firstMonth: boolean; baseline: number; current: number; delta: number };
   goals: HomeGoal[];
   todayReported: boolean;
+  freeze?: { canFreeze: boolean; remainingDays: number; from: string; scheduled: { from: string; until: string } | null };
   buddy: { state: 'paired'; buddy: { id: string; name: string; photoUrl: string | null; percent: number | null; writeUrl: string } } | { state: 'waiting' | 'invited' };
   month?: number;
   serverNow?: string;
@@ -76,6 +77,7 @@ export function Home() {
   const [reportOpen, setReportOpen] = useState(() => new URLSearchParams(loc.search).get('report') === '1');
   const [roulette, setRoulette] = useState(false);
   const [startSheet, setStartSheet] = useState(() => new URLSearchParams(loc.search).get('start') === '1');
+  const [freezeSheet, setFreezeSheet] = useState(false);
   const { me, refresh } = useMe();
   const p = data?.prompts;
   const [upgrade, setUpgrade] = useState<UpgradeOffer | null>(null);
@@ -84,9 +86,10 @@ export function Home() {
   const resume = async () => {
     setResuming(true);
     try {
-      const r = await api<{ day: number }>('/api/challenge/resume', { body: {} });
-      toast(`С возвращением! Сегодня ${r.day}-й день 🔥`);
+      const r = await api<{ resumed: boolean; day?: number }>('/api/challenge/resume', { body: {} });
+      if (r.resumed) toast(data?.freeze?.scheduled ? 'Пауза отменена' : `С возвращением! Сегодня ${r.day}-й день 🔥`);
       reload();
+      void refresh();
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -122,8 +125,8 @@ export function Home() {
       <AppBar />
       <span className="month-pill">{monthPill(data.month ?? 1)}</span>
       <div>
-        <h1 className="h2" style={{ fontSize: 24 }}>{before ? `Твой челлендж начинается ${humanDate(flow.startsOn)}! 💜` : data.state === 'finished' ? 'Челлендж завершён! 🎉' : `Сегодня твой ${day}-й день из ${flow.days} 💜`}</h1>
-        <p className="sub" style={{ fontSize: 15 }}>{before ? 'Скоро начнутся твои 30 дней. А пока — бадди, чаты и материалы клуба уже доступны.' : 'Каждый день приближает тебя к результату.'}</p>
+        <h1 className="h2" style={{ fontSize: 24 }}>{flow.paused ? 'Твой прогресс сохранён 💜' : before ? `Твой челлендж начинается ${humanDate(flow.startsOn)}! 💜` : data.state === 'finished' ? 'Челлендж завершён! 🎉' : `Сегодня твой ${day}-й день из ${flow.days} 💜`}</h1>
+        {!flow.paused && <p className="sub" style={{ fontSize: 15 }}>{before ? 'Скоро начнутся твои 30 дней. А пока — бадди, чаты и материалы клуба уже доступны.' : 'Каждый день приближает тебя к результату.'}</p>}
       </div>
 
       <div className="hero-card">
@@ -161,7 +164,25 @@ export function Home() {
         )}
       </div>
 
-      {!before && data.state === 'active' && !p?.finale && me?.membership?.canChangeStart && (
+      {data.freeze?.scheduled && (
+        <div className="card" style={{ gap: 8 }}>
+          <div className="row h3"><Snowflake size={19} color="var(--accent)" />Пауза запланирована</div>
+          <p className="muted small" style={{ margin: 0 }}>Начнётся {humanDate(data.freeze.scheduled.from)}. Продолжишь челлендж {humanDate(data.freeze.scheduled.until)}.</p>
+          <button className="btn btn-secondary" disabled={resuming} onClick={resume}>{resuming ? 'Отменяем…' : 'Отменить паузу'}</button>
+        </div>
+      )}
+      {data.freeze?.canFreeze && (
+        <button className="btn btn-secondary" onClick={() => setFreezeSheet(true)}><Snowflake size={18} />Заморозить челлендж</button>
+      )}
+      {freezeSheet && data.freeze?.canFreeze && (
+        <FreezeSheet options={data.freeze} today={flow.today} onClose={() => setFreezeSheet(false)} onDone={() => {
+          setFreezeSheet(false);
+          setReportOpen(false);
+          reload();
+          void refresh();
+        }} />
+      )}
+      {!before && data.state === 'active' && !flow.paused && !data.freeze?.scheduled && !p?.finale && me?.membership?.canChangeStart && (
         <button className="link-accent" style={{ alignSelf: 'center' }} onClick={() => setStartSheet(true)}>🔄 Начать заново или изменить дату старта</button>
       )}
       {p?.feedback && (
@@ -193,7 +214,7 @@ export function Home() {
       )}
       {before && <button className="link-accent story-link" onClick={() => setShare(true)}><Instagram size={17} />А пока поделись в сторис, что ты идёшь на наш челлендж! 😍</button>}
       <StorySheet open={share} onClose={() => setShare(false)} />
-      {startSheet && me?.membership?.canChangeStart && (
+      {startSheet && !flow.paused && !data.freeze?.scheduled && me?.membership?.canChangeStart && (
         <ChangeStartSheet today={flow.today} active={!before} onClose={() => setStartSheet(false)}
           onDone={async (refill) => { setStartSheet(false); await refresh(); if (refill) nav('/reg/goals'); else reload(); }} />
       )}
@@ -461,6 +482,46 @@ function StartCountdown({ startsOn, serverNow }: { startsOn: string; serverNow?:
 
 /** Карточка для сторис «Я иду на челлендж»: скопировать ссылку, скачать, поделиться */
 const isoPlus = (iso: string, n: number) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+function FreezeSheet({ options, today, onClose, onDone }: {
+  options: NonNullable<HomeData['freeze']>;
+  today: string;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [days, setDays] = useState(1);
+  const [busy, setBusy] = useState(false);
+  const resumeOn = isoPlus(options.from, days);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const pause = await api<{ from: string; until: string }>('/api/challenge/freeze', { body: { days } });
+      haptic('success');
+      toast(pause.from === today ? `Челлендж на паузе до ${humanDate(pause.until)}` : `Пауза начнётся ${humanDate(pause.from)}`);
+      onDone();
+    } catch (e) {
+      toast(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet open onClose={() => { if (!busy) onClose(); }}>
+      <h2 className="h2">Заморозить челлендж ❄️</h2>
+      <p className="muted" style={{ margin: 0 }}>Цели, отчёты и прогресс сохранятся. Дни паузы не считаются пропусками, и ты можешь вернуться раньше.</p>
+      <label className="field">
+        <span>На сколько дней</span>
+        <select className="input" value={days} disabled={busy} onChange={(e) => setDays(Number(e.target.value))}>
+          {Array.from({ length: options.remainingDays }, (_, i) => i + 1).map((n) => <option value={n} key={n}>{n} {plural(n, 'день', 'дня', 'дней')}</option>)}
+        </select>
+      </label>
+      <div className="small">Пауза {options.from === today ? 'сегодня' : `с ${humanDate(options.from)}`}. Челлендж продолжится {humanDate(resumeOn)}.</div>
+      <p className="muted small" style={{ margin: 0 }}>Дата продления подписки останется прежней.</p>
+      <button className="btn btn-primary" onClick={save} disabled={busy || days > options.remainingDays}>{busy ? 'Сохраняем…' : 'Подтвердить паузу'}</button>
+      <button className="btn btn-ghost" onClick={onClose} disabled={busy}>Отмена</button>
+    </Sheet>
+  );
+}
 
 /** Смена даты старта в любой момент (05.11): перенос, «начать заново» посреди челленджа или новая анкета */
 function ChangeStartSheet({ today, active, onClose, onDone }: { today: string; active: boolean; onClose: () => void; onDone: (refill: boolean) => Promise<void> }) {

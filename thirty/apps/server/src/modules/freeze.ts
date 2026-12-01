@@ -1,9 +1,54 @@
-import { addDays, addMonths, daysBetween, fromDbDate, generateOccurrences, humanDate, toDbDate, type ISODate } from '@thirty/domain';
+import { addDays, addMonths, daysBetween, fromDbDate, generateOccurrences, humanDate, isISODate, toDbDate, type ISODate } from '@thirty/domain';
 import { clock } from '../clock';
-import { prisma } from '../db';
+import { prisma, serializable, type Tx } from '../db';
 import { badRequest, forbidden, notFound } from '../http';
 import { tg } from '../lib/telegram';
 import { currentMembership, memberWindow } from './flows';
+
+export const MAX_SELF_FREEZE_DAYS = 14;
+type Membership = NonNullable<Awaited<ReturnType<typeof currentMembership>>>;
+
+export function freezeOptions(m: Membership, hasReport: boolean, now = clock.now()) {
+  const w = memberWindow(m, now);
+  const remainingDays = Math.max(0, MAX_SELF_FREEZE_DAYS - m.pausedDays);
+  const eligible = m.status === 'active' && w.phase === 'active' && !m.finalSubmittedAt;
+  const from = hasReport ? addDays(w.today, 1) : w.today;
+  return {
+    remainingDays,
+    from,
+    canFreeze: eligible && !m.pausedFrom && remainingDays > 0 && from <= w.end,
+    scheduled: m.pausedFrom && m.pausedUntil && !w.paused
+      ? { from: fromDbDate(m.pausedFrom), until: fromDbDate(m.pausedUntil) }
+      : null,
+  };
+}
+
+async function pauseMembership(tx: Tx, membershipId: string, from: ISODate, until: ISODate) {
+  const start = toDbDate(from);
+  await tx.flowMembership.update({ where: { id: membershipId }, data: { pausedFrom: start, pausedUntil: toDbDate(until) } });
+  await tx.taskOccurrence.deleteMany({ where: { membershipId, status: 'pending', windowEnd: { gte: start } } });
+}
+
+/** Участница ставит свой челлендж на паузу в пределах 14 дней за один челлендж. */
+export async function freezeOwn(userId: bigint, days: number) {
+  const current = await currentMembership(userId);
+  if (!current) throw forbidden('no_challenge', 'Нет идущего челленджа');
+  return serializable(async (tx) => {
+    const m = await tx.flowMembership.findUniqueOrThrow({ where: { id: current.id }, include: { flow: true } });
+    const now = clock.now();
+    const today = memberWindow(m, now).today;
+    const report = await tx.dailyReport.findUnique({ where: { membershipId_date: { membershipId: m.id, date: toDbDate(today) } }, select: { id: true } });
+    const options = freezeOptions(m, Boolean(report), now);
+    if (m.pausedFrom) throw badRequest('already_paused', 'Пауза уже запланирована');
+    if (!Number.isInteger(days) || days < 1 || days > options.remainingDays) {
+      throw badRequest('freeze_limit', options.remainingDays ? `Можно выбрать до ${options.remainingDays} дн. паузы` : 'Все 14 дней паузы уже использованы в этом челлендже');
+    }
+    if (!options.canFreeze) throw forbidden('no_challenge', 'Заморозка доступна во время челленджа');
+    const until = addDays(options.from, days);
+    await pauseMembership(tx, m.id, options.from, until);
+    return { from: options.from, until };
+  });
+}
 
 /**
  * Заморозка челленджа (18.11): с сегодняшнего дня челлендж на паузе до выбранной даты.
@@ -15,19 +60,20 @@ export async function freezeChallenge(userId: bigint, until: ISODate, opts: { no
   const m = await currentMembership(userId);
   if (!m || !['active', 'registered'].includes(m.status) || !m.startsOn) throw forbidden('no_challenge', 'Нет идущего челленджа');
   const w = memberWindow(m);
-  if (w.paused) throw badRequest('already_paused', 'Челлендж уже на паузе');
+  if (m.pausedFrom) throw badRequest('already_paused', 'Пауза уже запланирована');
   if (w.phase === 'finished') throw badRequest('finished', 'Челлендж уже завершён');
   const today = w.today;
-  if (until <= today) throw badRequest('bad_date', 'Дата окончания паузы — позже сегодняшнего дня');
+  if (!isISODate(until) || until <= today) throw badRequest('bad_date', 'Выбери дату окончания паузы позже сегодняшнего дня');
   const gapDays = daysBetween(today, until);
   // ещё не начался — просто переносим старт
   if (w.phase === 'upcoming') {
     await prisma.flowMembership.update({ where: { id: m.id }, data: { startsOn: toDbDate(addDays(w.start, gapDays)) } });
   } else {
-    await prisma.$transaction([
-      prisma.taskOccurrence.deleteMany({ where: { membershipId: m.id, status: 'pending', windowEnd: { gte: toDbDate(today) } } }),
-      prisma.flowMembership.update({ where: { id: m.id }, data: { pausedFrom: toDbDate(today), pausedUntil: toDbDate(until) } }),
-    ]);
+    await serializable(async (tx) => {
+      const current = await tx.flowMembership.findUniqueOrThrow({ where: { id: m.id }, select: { pausedFrom: true } });
+      if (current.pausedFrom) throw badRequest('already_paused', 'Пауза уже запланирована');
+      await pauseMembership(tx, m.id, today, until);
+    });
   }
   const months = Math.ceil(gapDays / 30);
   const subNote = await shiftSubscription(userId, months);
@@ -68,40 +114,42 @@ async function shiftSubscription(userId: bigint, months: number) {
 }
 
 /** Продолжить челлендж: с сегодняшнего дня, с того же дня челленджа; задачи — заново до нового конца */
-export async function resumeChallenge(membershipId: string, opts: { notify?: boolean } = {}) {
-  const m = await prisma.flowMembership.findUnique({ where: { id: membershipId }, include: { flow: true, goals: { include: { tasks: true } } } });
-  if (!m) throw notFound();
-  if (!m.pausedFrom) return { resumed: false };
-  const w = memberWindow(m);
-  const today = w.today;
-  const from = fromDbDate(m.pausedFrom);
-  const gap = Math.max(0, daysBetween(from, today));
-  const pauses = [...(Array.isArray(m.pauses) ? (m.pauses as { from: ISODate; to: ISODate }[]) : []), ...(gap > 0 ? [{ from, to: addDays(today, -1) }] : [])];
-  const pausedDays = (m.pausedDays ?? 0) + gap;
-  const after = memberWindow({ ...m, pausedFrom: null, pausedUntil: null, pausedDays, pauses });
-  const done = await prisma.taskOccurrence.findMany({ where: { membershipId, status: { not: 'pending' } }, select: { taskId: true } });
-  const doneOnce = new Set(done.map((d) => d.taskId));
-  const rows = m.goals.flatMap((g) =>
-    g.tasks.flatMap((t) => {
+export async function resumeChallenge(membershipId: string, opts: { notify?: boolean; now?: Date } = {}) {
+  const now = opts.now ?? clock.now();
+  const result = await serializable(async (tx) => {
+    const m = await tx.flowMembership.findUnique({ where: { id: membershipId }, include: { flow: true, goals: { include: { tasks: true } } } });
+    if (!m) throw notFound();
+    if (!m.pausedFrom) return null;
+    const { today } = memberWindow(m, now);
+    const from = fromDbDate(m.pausedFrom);
+    const until = m.pausedUntil ? fromDbDate(m.pausedUntil) : today;
+    const resumeOn = today < until ? today : until;
+    const gap = Math.max(0, daysBetween(from, resumeOn));
+    const scheduleFrom = resumeOn < from ? from : resumeOn;
+    const pauses = [...(Array.isArray(m.pauses) ? (m.pauses as { from: ISODate; to: ISODate }[]) : []), ...(gap > 0 ? [{ from, to: addDays(resumeOn, -1) }] : [])];
+    const pausedDays = m.pausedDays + gap;
+    const after = memberWindow({ ...m, pausedFrom: null, pausedUntil: null, pausedDays, pauses }, now);
+    const done = await tx.taskOccurrence.findMany({ where: { membershipId, status: { not: 'pending' } }, select: { taskId: true } });
+    const doneOnce = new Set(done.map((d) => d.taskId));
+    const rows = m.goals.flatMap((g) => g.tasks.flatMap((t) => {
       if (t.frequency === 'once' && doneOnce.has(t.id)) return [];
-      // одноразовая задача со сроком на паузе или позже — срок сдвигается на длину паузы
       const due = t.dueDate ? fromDbDate(t.dueDate) : null;
-      const shifted = t.frequency === 'once' && due ? (due >= from ? addDays(due, gap) : today) : null;
+      const shifted = t.frequency === 'once' && due ? (due >= from ? addDays(due, gap) : scheduleFrom) : null;
       const dueDate = shifted && shifted > after.end ? after.end : shifted;
-      return generateOccurrences({ frequency: t.frequency, n: t.n, dueDate }, after.start, { startsOn: today, endsOn: after.end })
-        .filter((o) => o.windowEnd >= today)
-        .map((o) => ({ taskId: t.id, membershipId, windowStart: toDbDate(o.windowStart < today ? today : o.windowStart), windowEnd: toDbDate(o.windowEnd), slot: o.slot }));
-    }),
-  );
-  await prisma.$transaction([
-    prisma.flowMembership.update({ where: { id: membershipId }, data: { pausedFrom: null, pausedUntil: null, pausedDays, pauses } }),
-    prisma.taskOccurrence.deleteMany({ where: { membershipId, status: 'pending', windowEnd: { gte: toDbDate(today) } } }),
-    prisma.taskOccurrence.createMany({ data: rows, skipDuplicates: true }),
-  ]);
+      return generateOccurrences({ frequency: t.frequency, n: t.n, dueDate }, after.start, { startsOn: scheduleFrom, endsOn: after.end })
+        .filter((o) => o.windowEnd >= scheduleFrom)
+        .map((o) => ({ taskId: t.id, membershipId, windowStart: toDbDate(o.windowStart < scheduleFrom ? scheduleFrom : o.windowStart), windowEnd: toDbDate(o.windowEnd), slot: o.slot }));
+    }));
+    await tx.flowMembership.update({ where: { id: membershipId }, data: { pausedFrom: null, pausedUntil: null, pausedDays, pauses } });
+    await tx.taskOccurrence.deleteMany({ where: { membershipId, status: 'pending', windowEnd: { gte: toDbDate(scheduleFrom) } } });
+    await tx.taskOccurrence.createMany({ data: rows, skipDuplicates: true });
+    return { userId: m.userId, day: after.day, endsOn: after.end };
+  });
+  if (!result) return { resumed: false as const };
   if (opts.notify !== false) {
-    await tg('sendMessage', { chat_id: Number(m.userId), text: `🔥 С возвращением! Твой челлендж снова идёт — сегодня ${after.day}-й день из 30. Цели и прогресс на месте, вперёд 💜` }).catch(() => undefined);
+    await tg('sendMessage', { chat_id: Number(result.userId), text: `🔥 С возвращением! Твой челлендж снова идёт — сегодня ${result.day}-й день из 30. Цели и прогресс на месте, вперёд 💜` }).catch(() => undefined);
   }
-  return { resumed: true, day: after.day, endsOn: after.end };
+  return { resumed: true as const, day: result.day, endsOn: result.endsOn };
 }
 
 /** Участница сама нажала «Продолжить челлендж» */
@@ -113,13 +161,12 @@ export async function resumeOwn(userId: bigint) {
 
 /** Каждый час: пауза закончилась — челлендж продолжается сам */
 export async function resumeDueFreezes(now = clock.now()) {
-  const list = await prisma.flowMembership.findMany({ where: { pausedFrom: { not: null }, pausedUntil: { not: null } }, include: { flow: true } });
+  const list = await prisma.flowMembership.findMany({ where: { status: { in: ['active', 'registered'] }, pausedFrom: { not: null }, pausedUntil: { not: null } }, include: { flow: true } });
   let resumed = 0;
   for (const m of list) {
     const w = memberWindow(m, now);
     if (m.pausedUntil && w.today >= fromDbDate(m.pausedUntil)) {
-      await resumeChallenge(m.id);
-      resumed++;
+      if ((await resumeChallenge(m.id, { now })).resumed) resumed++;
     }
   }
   return { resumed };

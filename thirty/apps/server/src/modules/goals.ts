@@ -348,7 +348,7 @@ export async function setChallengeStart(userId: bigint, membershipId: string, da
  * заново — restartQuestionnaire. Заменяет разовую кнопку «Начать челлендж раньше» (03.11).
  */
 export function canChangeStart(m: FlowMembership) {
-  return (m.status === 'registered' || m.status === 'active') && Boolean(m.goalsLockedAt) && Boolean(m.startsOn);
+  return (m.status === 'registered' || m.status === 'active') && Boolean(m.goalsLockedAt) && Boolean(m.startsOn) && !m.pausedFrom;
 }
 
 async function latestAllowedStart(m: FlowMembership & { flow: Flow }) {
