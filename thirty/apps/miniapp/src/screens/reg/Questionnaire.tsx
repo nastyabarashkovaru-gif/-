@@ -148,12 +148,14 @@ function StartForm({ m }: { m: MembershipView }) {
 
 export function BuddyModeStep() {
   const nav = useNavigate();
+  const { me } = useMe();
+  const observer = Boolean(me?.observer);
   const [busy, setBusy] = useState(false);
-  const { data } = useLoad(() => api<{ state: string }>('/api/buddy'));
+  const { data } = useLoad(() => observer ? Promise.resolve(null) : api<{ state: string }>('/api/buddy'), [observer]);
   useEffect(() => {
     // пара уже есть (например, следующий челлендж с прежним бадди) — шаг пропускаем
-    if (data?.state === 'paired') nav('/reg/confirm', { replace: true });
-  }, [data?.state]);
+    if (!observer && data?.state === 'paired') nav('/reg/confirm', { replace: true });
+  }, [data?.state, nav, observer]);
   const choose = async (mode: 'auto' | 'self') => {
     setBusy(true);
     try {
@@ -166,6 +168,18 @@ export function BuddyModeStep() {
       setBusy(false);
     }
   };
+  if (observer) {
+    return (
+      <Screen id="S11b">
+        <BrandBar />
+        <div className="col" style={{ gap: 8 }}>
+          <h1 className="hero" style={{ textAlign: 'left' }}>Режим наблюдателя</h1>
+          <p className="lead" style={{ textAlign: 'left' }}>Можно сразу открыть приложение. Черновик анкеты сохранится.</p>
+        </div>
+        <Cta onClick={() => nav('/', { replace: true })}>Дальше</Cta>
+      </Screen>
+    );
+  }
   return (
     <Screen id="S11b">
       <BrandBar />
