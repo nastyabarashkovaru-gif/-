@@ -6,6 +6,7 @@ import { prisma } from '../db';
 import { badRequest, conflict, notFound } from '../http';
 import { getSetting } from '../settings';
 import { track } from './analytics';
+import { DECEMBER_SALES_OPEN, DECEMBER_START, JANUARY_START } from './decemberCampaign';
 
 /**
  * Промокоды возвращают первоначальные акционные цены: открывают окно цены (PriceOffer kind=promo)
@@ -19,10 +20,9 @@ export function normalizeCode(raw: string): string {
   return ALIASES[up] ?? up;
 }
 
-/** Окно действия промокода, в которое попадает момент now; null — сейчас не действует */
 /**
- * Маркетинговые старты в боте (07.11): первый — 11 ноября, дальше каждые 4 дня (15, 19, 23…).
- * Только для сообщений бота и промокода СТАРТ; в приложении дата старта у каждой своя.
+ * Базовый календарь стартов в боте, промокоде СТАРТ и при выборе первого челленджа.
+ * Первый старт — 11 ноября, дальше каждые 4 дня с учётом переносов и сезонных кампаний.
  */
 export const MARKETING_START_ANCHOR = '2026-11-11' as ISODate;
 export const MARKETING_START_EVERY = 4;
@@ -35,6 +35,7 @@ export const MARKETING_START_MOVED: Record<string, ISODate> = { '2026-11-23': '2
 export const MARKETING_START_CLOSED: Record<string, string> = { '2026-11-19': '2026-11-19T16:18:00Z' };
 
 export function nextMarketingStart(today: ISODate, at: Date = clock.now()): ISODate {
+  if (today >= DECEMBER_SALES_OPEN && today <= JANUARY_START) return today <= DECEMBER_START ? DECEMBER_START : JANUARY_START;
   if (today <= MARKETING_START_ANCHOR && !Object.values(MARKETING_START_MOVED).some((d) => d < MARKETING_START_ANCHOR)) return MARKETING_START_ANCHOR;
   const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${MARKETING_START_ANCHOR}T00:00:00Z`)) / 86_400_000);
   const k0 = Math.max(0, Math.floor(days / MARKETING_START_EVERY) - 1);
@@ -61,18 +62,16 @@ export function daysLeftText(n: number) {
   return `ЧЕРЕЗ ${n} ${w}`;
 }
 
+/** Окно действия промокода, в которое попадает момент now; null — сейчас не действует */
 export async function promoWindow(p: Promo, now = clock.now()): Promise<{ from: Date; to: Date } | null> {
   if (!p.active) return null;
   if (p.window === 'flow_start') {
     const tz = await getSetting('flow.timezone');
     const today = localDate(now, tz);
-    // Ближайший маркетинговый старт (каждые 4 дня с 11.11), как в сообщениях бота
-    for (const start of [nextMarketingStart(today)]) {
-      const from = startOfLocalDay(addDays(start, -p.daysBefore), tz);
-      const to = dayDeadline(addDays(start, p.daysAfter), tz);
-      if (now >= from && now < to) return { from, to };
-    }
-    return null;
+    const start = nextMarketingStart(today, now);
+    const from = startOfLocalDay(addDays(start, -p.daysBefore), tz);
+    const to = dayDeadline(addDays(start, p.daysAfter), tz);
+    return now >= from && now < to ? { from, to } : null;
   }
   if (p.validFrom && now < p.validFrom) return null;
   if (p.validTo && now >= p.validTo) return null;

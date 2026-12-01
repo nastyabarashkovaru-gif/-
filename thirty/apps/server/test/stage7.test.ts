@@ -42,6 +42,51 @@ async function start(id: number) {
   await app.inject({ method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret }, payload: { message: { message_id: 1, chat: { id, type: 'private' }, from: { id, first_name: 'Аня' }, text: '/start' } } });
 }
 
+it('показывает декабрьские сообщения и переключает набор с 14 декабря на 11 января по Москве', async () => {
+  const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
+  expect(['2026-12-01', '2026-12-14', '2026-12-15', '2027-01-01', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
+    '2026-12-14', '2026-12-14', '2027-01-11', '2027-01-11', '2027-01-11', '2027-01-14',
+  ]);
+  const promo = await prisma.promo.findUniqueOrThrow({ where: { code: 'СТАРТ' } });
+  expect(await promoWindow(promo, new Date('2026-12-13T09:00:00Z'))).not.toBeNull();
+  expect(await promoWindow(promo, new Date('2026-12-17T09:00:00Z'))).toBeNull();
+  expect(await promoWindow(promo, new Date('2027-01-10T09:00:00Z'))).not.toBeNull();
+
+  clock.set('2026-11-30T20:59:00Z');
+  await start(339);
+  expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
+  clock.set('2026-11-30T21:00:00Z');
+  await start(340);
+  const welcome = calls.at(-1)!;
+  expect(welcome).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-welcome-december-2026\.jpg$/) } });
+  expect(welcome.body.caption).toContain('спокойно подготовить себя и свою жизнь к 2027 году');
+  expect(welcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a>');
+  expect(welcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
+
+  clock.set('2026-12-14T20:52:00Z');
+  await start(341);
+  expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-december-2026\.jpg$/);
+  const app = await getApp();
+  const click = await app.inject({
+    method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
+    payload: { callback_query: { id: 'december-join', from: { id: 340 }, data: 'how_to_join', message: { chat: { id: 340 } } } },
+  });
+  expect(click.statusCode).toBe(200);
+  const join = calls.at(-1)!;
+  expect(join).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-join-december-2026\.jpg$/) } });
+  expect(join.body.caption).toContain('33₽/день 🤯😍 (999₽/мес)');
+  expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
+
+  clock.set('2026-12-14T20:59:00Z');
+  await runPrePurchaseChains();
+  expect(calls.some(({ body }) => body.chat_id === 341 && String(body.photo).endsWith('/img/bot-join-december-2026.jpg'))).toBe(true);
+
+  clock.set('2026-12-14T21:00:00Z');
+  await start(342);
+  expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
+  expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 11 ЯНВАРЯ');
+});
+
 async function buy(userId: number) {
   await api('POST', '/api/consents', userId, { kinds: ['offer', 'personal_data'] });
   const co = await api('POST', '/api/checkout', userId, { tariffId: 'm1', idempotencyKey: `buy-${userId}-${Date.now()}` });

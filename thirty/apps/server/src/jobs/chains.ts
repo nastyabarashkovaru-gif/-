@@ -148,8 +148,8 @@ export async function runPrePurchaseChains(now = clock.now(), send: Send = sendT
   const today = localDate(now, tz);
   const hour = DateTime.fromJSDate(now, { zone: tz }).hour;
   if (hour < FLOW_EVE_HOUR) return;
-  // Маркетинговые старты в боте: 11.11, дальше каждые 4 дня (07.11). 10 — послезавтра, 11 — завтра + СТАРТ, 15 — сегодня
-  const nextStart = nextMarketingStart(today);
+  // 10 — послезавтра, 11 — завтра + СТАРТ, 15 — сегодня
+  const nextStart = nextMarketingStart(today, now);
   const startVars = { ...vars, start_date: humanDate(nextStart) };
   for (const key of ['chain_10', 'chain_11', 'chain_15']) {
     if (!on(key)) continue;
