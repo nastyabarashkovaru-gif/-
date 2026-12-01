@@ -15,6 +15,7 @@ import { reportInput, submitReport, todayChecklist } from '../modules/reports';
 import { track } from '../modules/analytics';
 import { buddyCard } from '../modules/buddy';
 import { correctTask, taskCorrectionFrom } from '../modules/taskCorrection';
+import { freezeOptions, freezeOwn, resumeChallenge, resumeOwn } from '../modules/freeze';
 
 export async function memberRoutes(app: FastifyInstance) {
   app.addHook('preHandler', requireUser);
@@ -48,8 +49,11 @@ export async function memberRoutes(app: FastifyInstance) {
     if (!m) throw forbidden('no_membership', 'Сначала оплатите участие');
     return createGoal(req.user!.id, m.id, parse(goalInput, req.body));
   });
-  // Заморозка (18.11): «Продолжить челлендж» на главной
-  app.post('/api/challenge/resume', async (req) => (await import('../modules/freeze')).resumeOwn(req.user!.id));
+  app.post('/api/challenge/freeze', async (req) => {
+    const { days } = parse(z.object({ days: z.number().int().positive() }), req.body);
+    return freezeOwn(req.user!.id, days);
+  });
+  app.post('/api/challenge/resume', async (req) => resumeOwn(req.user!.id));
   // Добавить цель после анкеты (16.11): в текущий челлендж, в пределах тарифа
   app.post('/api/goals/later', async (req) => {
     const m = await homeMembership(req.user!.id);
@@ -136,7 +140,11 @@ export async function memberRoutes(app: FastifyInstance) {
   /** Главная S19 */
   app.get('/api/home', async (req) => {
     const user = req.user!;
-    const m = await homeMembership(user.id);
+    let m = await homeMembership(user.id);
+    if (m?.pausedUntil && challengeInfo(m).today >= fromDbDate(m.pausedUntil)) {
+      await resumeChallenge(m.id, { notify: false });
+      m = await homeMembership(user.id);
+    }
     if (!m) return { state: 'no_membership' };
     // Личный челлендж: даты, день и фаза — от личной даты старта
     const info = challengeInfo(m);
@@ -151,6 +159,7 @@ export async function memberRoutes(app: FastifyInstance) {
       state: m.status === 'reserved' ? 'registration' : info.phase === 'upcoming' ? 'waiting' : info.phase === 'finished' || m.status === 'finished' ? 'finished' : m.status === 'active' ? 'active' : 'waiting',
       membership: { id: m.id, status: m.status, finalSubmittedAt: m.finalSubmittedAt },
       flow: info,
+      freeze: freezeOptions(m, Boolean(today)),
       stats: {
         ratio: stats.ratio,
         percent: Math.round(stats.ratio * 100),

@@ -61,7 +61,7 @@ export function memberWindow(m: { startsOn: Date | null; flow: Flow; timezone?: 
   const end = addDays(b.endsOn, done + running);
   // не выбранная дата: челлендж считается ещё не начавшимся
   const phase = chosen ? challengePhase(b.startsOn, end, today) : ('upcoming' as const);
-  const day = !chosen ? 0 : paused ? Math.max(1, daysBetween(b.startsOn, pausedFrom!)) : Math.max(0, challengeDay(b.startsOn, end, today) - done);
+  const day = !chosen ? 0 : paused ? Math.max(0, daysBetween(b.startsOn, pausedFrom!) - done) : Math.max(0, challengeDay(b.startsOn, end, today) - done);
   return { start: b.startsOn, end, days: b.days, today, phase, day, chosen: Boolean(chosen), paused, pausedUntil: paused && m.pausedUntil ? fromDbDate(m.pausedUntil) : null };
 }
 

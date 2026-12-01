@@ -1,7 +1,7 @@
 import { fromDbDate, toDbDate, flowPhase, isNumericGoal, metricUnit } from '@thirty/domain';
 import { z } from 'zod';
 import { clock } from '../clock';
-import { prisma } from '../db';
+import { prisma, serializable } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../http';
 import { getSetting } from '../settings';
 import { signedMediaUrl } from '../lib/storage';
@@ -56,11 +56,12 @@ export async function submitReport(userId: bigint, membershipId: string, input: 
   const own = await prisma.mediaFile.count({ where: { id: { in: allMedia }, ownerId: userId } });
   if (own !== allMedia.length) throw badRequest('bad_media');
 
-  const existing = await prisma.dailyReport.findUnique({ where: { membershipId_date: { membershipId, date } } });
-  if (existing?.status === 'rejected') throw conflict('report_rejected', 'Отчёт за сегодня отклонён модератором — можно подать апелляцию');
-  if (existing) throw conflict('already_reported', 'Отчёт за сегодня уже отправлен');
-
-  return prisma.$transaction(async (tx) => {
+  return serializable(async (tx) => {
+    const current = await tx.flowMembership.findUniqueOrThrow({ where: { id: membershipId }, include: { flow: true } });
+    if (memberWindow(current, now).paused) throw forbidden('challenge_paused', 'Челлендж на паузе — нажми «Продолжить челлендж» на главной, чтобы вернуться');
+    const existing = await tx.dailyReport.findUnique({ where: { membershipId_date: { membershipId, date } } });
+    if (existing?.status === 'rejected') throw conflict('report_rejected', 'Отчёт за сегодня отклонён модератором — можно подать апелляцию');
+    if (existing) throw conflict('already_reported', 'Отчёт за сегодня уже отправлен');
     const report = await tx.dailyReport.create({ data: { membershipId, date, text: input.text || null, mediaIds: input.mediaIds } });
     let marked = 0;
     for (const item of input.items) {
