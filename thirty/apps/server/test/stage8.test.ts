@@ -33,11 +33,11 @@ async function notify(kind: string, data: Record<string, string | number>, sign 
 }
 
 describe('CloudPayments', () => {
-  it('выдаёт три потока через новый терминал и продлевает один раз при повторной доставке', async () => {
+  it.each(['pk_new_terminal', 'pk_test'])('выдаёт и продлевает доступ через шлюз терминала %s', async (publicId) => {
     clock.set('2026-10-21T09:00:00Z');
     const saved = { gateway: config.CP_GATEWAY_CHECKOUT_ON, publicId: config.CP_GATEWAY_PUBLIC_ID, secret: config.CP_GATEWAY_SHARED_SECRET, tribute: config.TRIBUTE_VERIFIED_ACCESS };
     config.CP_GATEWAY_CHECKOUT_ON = true;
-    config.CP_GATEWAY_PUBLIC_ID = 'pk_new_terminal';
+    config.CP_GATEWAY_PUBLIC_ID = publicId;
     config.CP_GATEWAY_SHARED_SECRET = 'test-secret-for-signed-cloudpayments-relay';
     config.TRIBUTE_VERIFIED_ACCESS = true;
     try {
@@ -47,7 +47,7 @@ describe('CloudPayments', () => {
       const app = await getApp();
       const url = new URL(co.body.url);
       expect(url.searchParams.get('terminal')).toBe('gateway');
-      expect((await app.inject({ method: 'GET', url: url.pathname + url.search })).body).toContain('pk_new_terminal');
+      expect((await app.inject({ method: 'GET', url: url.pathname + url.search })).body).toContain(publicId);
       expect((await api('GET', '/api/me', U)).body.tributeCheckout).toBe(false);
 
       async function fromGateway(kind: string, data: Record<string, string>, signed = true) {
@@ -83,6 +83,40 @@ describe('CloudPayments', () => {
       config.CP_GATEWAY_PUBLIC_ID = saved.publicId;
       config.CP_GATEWAY_SHARED_SECRET = saved.secret;
       config.TRIBUTE_VERIFIED_ACCESS = saved.tribute;
+    }
+  });
+
+  it('при общем терминале шлюз доставляет уведомления по ранее созданным заказам и подпискам один раз', async () => {
+    clock.set('2026-10-21T09:00:00Z');
+    const saved = { publicId: config.CP_GATEWAY_PUBLIC_ID, secret: config.CP_GATEWAY_SHARED_SECRET };
+    config.CP_GATEWAY_PUBLIC_ID = config.CP_PUBLIC_ID;
+    config.CP_GATEWAY_SHARED_SECRET = 'test-secret-for-shared-cloudpayments-terminal';
+    try {
+      await api('POST', '/api/consents', U, { kinds: ['offer', 'personal_data'] });
+      const { body: order } = await api('POST', '/api/checkout', U, { tariffId: 'm1', idempotencyKey: 'legacy-before-switch' });
+      const app = await getApp();
+      async function fromGateway(kind: string, data: Record<string, string>) {
+        const path = `/api/payments/cloudpayments-gateway/${kind}`;
+        const type = 'application/x-www-form-urlencoded';
+        const body = Buffer.from(new URLSearchParams(data).toString());
+        return app.inject({ method: 'POST', url: path, headers: relayHeaders(path, type, body), payload: body });
+      }
+      const pay = { AccountId: String(U), Amount: '999.00', Currency: 'RUB', TransactionId: '9101', InvoiceId: order.paymentId, SubscriptionId: 'sc_legacy123', TestMode: '1' };
+      expect((await fromGateway('pay', pay)).json()).toEqual({ code: 0 });
+      expect((await notify('pay', pay)).body).toEqual({ code: 0 });
+      expect(await prisma.paymentEvent.count()).toBe(1);
+      expect((await prisma.subscription.findFirstOrThrow()).providerCustomer).not.toHaveProperty('cloudPaymentsGateway');
+      expect(await prisma.paymentAccessDelivery.count()).toBe(1);
+
+      clock.set('2026-11-28T09:05:00Z');
+      const renewal = { AccountId: String(U), Amount: '999.00', TransactionId: '9102', SubscriptionId: 'sc_legacy123' };
+      expect((await fromGateway('pay', renewal)).json()).toEqual({ code: 0 });
+      expect((await notify('pay', renewal)).body).toEqual({ code: 0 });
+      expect(await prisma.paymentEvent.count()).toBe(2);
+      expect((await prisma.subscription.findFirstOrThrow()).paidThroughFlow.toISOString()).toBe('2026-12-01T00:00:00.000Z');
+    } finally {
+      config.CP_GATEWAY_PUBLIC_ID = saved.publicId;
+      config.CP_GATEWAY_SHARED_SECRET = saved.secret;
     }
   });
 

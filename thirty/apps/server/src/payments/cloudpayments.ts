@@ -49,6 +49,10 @@ export function payPageSig(paymentId: string, exp: number, throughGateway = fals
 
 export type CpKind = 'check' | 'pay' | 'fail' | 'recurrent' | 'refund';
 
+export function sharesCloudPaymentsTerminal() {
+  return Boolean(config.CP_GATEWAY_PUBLIC_ID && config.CP_GATEWAY_PUBLIC_ID === config.CP_PUBLIC_ID);
+}
+
 export class CloudPaymentsProvider implements PaymentProvider {
   name = 'cloudpayments' as const;
 

@@ -15,11 +15,11 @@ import { getSetting, youtubeVideo } from '../settings';
 import { track } from '../modules/analytics';
 import { currentTributeCheckout } from '../modules/tributeOffer';
 import {
-  appUrl, cancelAutoRenew, checkoutPreview, createCheckout, createDebtPayment, handleWebhook, isGatewayCheckout, offerState, resumeAutoRenew, startOffer, subscriptionSummary,
+  appUrl, cancelAutoRenew, checkoutPreview, createCheckout, createDebtPayment, handleWebhook, isGatewayCheckout, isGatewayNotification, offerState, resumeAutoRenew, startOffer, subscriptionSummary,
 } from '../modules/billing';
 
 import { offerDoc, privacyDoc } from '../legal/docs';
-import { CloudPaymentsProvider, cpAmount, cpVerify, payPageSig, type CpKind } from '../payments/cloudpayments';
+import { CloudPaymentsProvider, cpAmount, cpVerify, payPageSig, sharesCloudPaymentsTerminal, type CpKind } from '../payments/cloudpayments';
 import { relayVerified } from '../payments/cloudpaymentsGateway';
 import { chargeDateFor, coverage, fromDbDate, planRenewal } from '@thirty/domain';
 import { applyPromo } from '../modules/promos';
@@ -196,7 +196,9 @@ export async function billingRoutes(app: FastifyInstance) {
       const data = body as Record<string, unknown>;
       if (kind === 'check') return reply.send({ code: await cpCheck(data, true) });
       const event = new CloudPaymentsProvider().parseNotification(kind, data, true, true);
-      await handleWebhook(event, `gateway:${kind}:${raw}`);
+      const gateway = await isGatewayNotification(event);
+      if (!gateway) delete event.customer.cloudPaymentsGateway;
+      await handleWebhook(event, `${gateway ? 'gateway:' : ''}${kind}:${raw}`);
       return reply.send({ code: 0 });
     });
   });
@@ -381,11 +383,13 @@ async function cpCheck(body: Record<string, unknown>, throughGateway = false): P
   const id = String(body.InvoiceId ?? '');
   if (!id) return Number(body.SubscriptionId ? 0 : 10);
   const p = await prisma.payment.findUnique({ where: { id } });
-  if (!p || isGatewayCheckout(p) !== throughGateway) return 10;
+  if (!p) return 10;
+  const gatewayPayment = isGatewayCheckout(p);
+  if (gatewayPayment !== throughGateway && !(throughGateway && sharesCloudPaymentsTerminal())) return 10;
   if (String(body.AccountId ?? '') !== p.userId.toString()) return 11;
   if (body.Currency !== 'RUB' || cpAmount(body.Amount) !== p.amount) return 12;
   if (p.status === 'paid') return 13;
-  if (!throughGateway && p.priceVariant === 'promo' && p.kind === 'initial') {
+  if (!gatewayPayment && p.priceVariant === 'promo' && p.kind === 'initial') {
     const offer = await prisma.priceOffer.findFirst({ where: { userId: p.userId, consumedAt: null, expiresAt: { gt: new Date(clock.now().getTime() - 15 * 60_000) } } });
     if (!offer) return 13;
   }
