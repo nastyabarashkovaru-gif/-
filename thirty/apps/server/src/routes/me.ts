@@ -44,7 +44,7 @@ export async function meRoutes(app: FastifyInstance) {
         },
         consents: [...(await activeConsents(u.id))],
         startParam: req.tg?.startParam ?? null,
-        tributeCheckout: config.TRIBUTE_VERIFIED_ACCESS,
+        tributeCheckout: config.TRIBUTE_VERIFIED_ACCESS && !config.CP_GATEWAY_CHECKOUT_ON,
         tributeCheckoutUrl: currentTributeCheckout(),
         support: `https://t.me/${await getSetting('support.username')}`,
         // Организатор-наблюдатель: может посмотреть окна отмены, ничего не отменяя

@@ -36,7 +36,7 @@ async function main() {
     await ensureDemoPhotos().catch((e) => console.warn('[demo] photos', e));
     void import('./modules/demoAnalytics').then((m) => m.ensureDemoAnalytics()).catch((e) => console.warn('[demo] analytics', e));
   }
-  if (config.PAYMENT_PROVIDER === 'cloudpayments') await checkCloudPaymentsKeys();
+  if (config.PAYMENT_PROVIDER === 'cloudpayments' && !config.CP_GATEWAY_CHECKOUT_ON) await checkCloudPaymentsKeys();
   if (config.SCHEDULER) startScheduler();
   const stop = async () => {
     await app.close();

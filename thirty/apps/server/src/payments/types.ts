@@ -29,7 +29,7 @@ export interface ParsedWebhook {
   nextChargeDate: string | null;
   /** Подписка отключена на стороне провайдера */
   subscriptionActive: boolean | null;
-  customer: { phone?: string; email?: string; accountId?: string; token?: string };
+  customer: { phone?: string; email?: string; accountId?: string; token?: string; cloudPaymentsGateway?: true };
   /** Тестовый режим провайдера (TestMode у CloudPayments) — оплата не учитывается в выручке */
   test?: boolean;
   raw: Record<string, unknown>;
@@ -37,7 +37,7 @@ export interface ParsedWebhook {
 
 export interface SubscriptionRef {
   providerSubscriptionId: string;
-  customer: { phone?: string; email?: string; accountId?: string; token?: string };
+  customer: ParsedWebhook['customer'];
 }
 
 export interface PaymentProvider {

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api, clock, getApp, prisma, resetDb } from './helpers';
 import { setPaymentProvider } from '../src/payments';
 import { CloudPaymentsProvider, cpSign } from '../src/payments/cloudpayments';
+import { relayHeaders } from '../src/payments/cloudpaymentsGateway';
 import { config } from '../src/config';
 import { deliverPaymentAccess } from '../src/modules/paymentAccess';
 import { setTelegramTransport } from '../src/lib/telegram';
@@ -32,6 +33,59 @@ async function notify(kind: string, data: Record<string, string | number>, sign 
 }
 
 describe('CloudPayments', () => {
+  it('выдаёт три потока через новый терминал и продлевает один раз при повторной доставке', async () => {
+    clock.set('2026-10-21T09:00:00Z');
+    const saved = { gateway: config.CP_GATEWAY_CHECKOUT_ON, publicId: config.CP_GATEWAY_PUBLIC_ID, secret: config.CP_GATEWAY_SHARED_SECRET, tribute: config.TRIBUTE_VERIFIED_ACCESS };
+    config.CP_GATEWAY_CHECKOUT_ON = true;
+    config.CP_GATEWAY_PUBLIC_ID = 'pk_new_terminal';
+    config.CP_GATEWAY_SHARED_SECRET = 'test-secret-for-signed-cloudpayments-relay';
+    config.TRIBUTE_VERIFIED_ACCESS = true;
+    try {
+      await api('POST', '/api/consents', U, { kinds: ['offer', 'personal_data'] });
+      const co = await api('POST', '/api/checkout', U, { tariffId: 'm3', idempotencyKey: 'gateway-m3' });
+      expect(co.status).toBe(200);
+      const app = await getApp();
+      const url = new URL(co.body.url);
+      expect(url.searchParams.get('terminal')).toBe('gateway');
+      expect((await app.inject({ method: 'GET', url: url.pathname + url.search })).body).toContain('pk_new_terminal');
+      expect((await api('GET', '/api/me', U)).body.tributeCheckout).toBe(false);
+
+      async function fromGateway(kind: string, data: Record<string, string>, signed = true) {
+        const path = `/api/payments/cloudpayments-gateway/${kind}`;
+        const type = 'application/x-www-form-urlencoded';
+        const body = Buffer.from(new URLSearchParams(data).toString());
+        const headers = signed ? relayHeaders(path, type, body) : { 'content-type': type };
+        return app.inject({ method: 'POST', url: path, headers, payload: body });
+      }
+
+      const base = { AccountId: String(U), Amount: '2990.00', Currency: 'RUB', TestMode: '1' };
+      const pay = { ...base, TransactionId: '8101', InvoiceId: co.body.paymentId };
+      const recurrent = { ...base, Id: 'sc_gateway123', Status: 'Active' };
+      expect((await fromGateway('pay', pay, false)).statusCode).toBe(401);
+      expect((await notify('pay', pay)).status).toBe(200);
+      expect(await prisma.subscription.count()).toBe(0);
+      expect((await fromGateway('recurrent', recurrent)).statusCode).toBe(503);
+      expect((await fromGateway('pay', pay)).json()).toEqual({ code: 0 });
+      expect((await fromGateway('pay', pay)).json()).toEqual({ code: 0 });
+      expect((await fromGateway('recurrent', recurrent)).json()).toEqual({ code: 0 });
+      expect(await prisma.subscription.findFirstOrThrow()).toMatchObject({ providerSubscriptionId: 'sc_gateway123', providerCustomer: { cloudPaymentsGateway: true }, test: true });
+      expect(await prisma.flowMembership.count()).toBe(3);
+      expect(await prisma.paymentAccessDelivery.count()).toBe(1);
+
+      clock.set('2027-01-28T09:05:00Z');
+      const renewal = { ...base, TransactionId: '8202', SubscriptionId: 'sc_gateway123' };
+      expect((await fromGateway('pay', renewal)).json()).toEqual({ code: 0 });
+      expect((await fromGateway('pay', renewal)).json()).toEqual({ code: 0 });
+      expect(await prisma.flowMembership.count()).toBe(6);
+      expect((await prisma.subscription.findFirstOrThrow()).paidThroughFlow.toISOString()).toBe('2027-04-01T00:00:00.000Z');
+    } finally {
+      config.CP_GATEWAY_CHECKOUT_ON = saved.gateway;
+      config.CP_GATEWAY_PUBLIC_ID = saved.publicId;
+      config.CP_GATEWAY_SHARED_SECRET = saved.secret;
+      config.TRIBUTE_VERIFIED_ACCESS = saved.tribute;
+    }
+  });
+
   it('кнопки бота открывают CloudPayments и Tribute при выключенном временном переключателе', async () => {
     clock.set('2026-10-21T09:00:00Z');
     await api('GET', '/api/me', U);

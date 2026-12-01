@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { config } from '../config';
 import type { CreatePaymentInput, ParsedWebhook, PaymentProvider, SubscriptionRef } from './types';
+import { cloudPaymentsGatewayOperation } from './cloudpaymentsGateway';
 
 /**
  * CloudPayments. Оплата — на нашей странице /pay/:id с виджетом CloudPayments (подписка создаётся виджетом:
@@ -41,8 +42,9 @@ export function cpVerify(raw: string, headers: Record<string, string | string[] 
 }
 
 /** Подпись ссылки на нашу страницу оплаты */
-export function payPageSig(paymentId: string, exp: number) {
-  return createHmac('sha256', `${config.CP_API_SECRET}:paypage`).update(`${paymentId}:${exp}`).digest('hex').slice(0, 32);
+export function payPageSig(paymentId: string, exp: number, throughGateway = false) {
+  const key = throughGateway ? `${config.CP_GATEWAY_SHARED_SECRET}:gateway-paypage` : `${config.CP_API_SECRET}:paypage`;
+  return createHmac('sha256', key).update(`${paymentId}:${exp}`).digest('hex').slice(0, 32);
 }
 
 export type CpKind = 'check' | 'pay' | 'fail' | 'recurrent' | 'refund';
@@ -53,15 +55,18 @@ export class CloudPaymentsProvider implements PaymentProvider {
   async createPayment(input: CreatePaymentInput) {
     const exp = Math.floor((input.linkExpiresAt ?? new Date(Date.now() + 24 * 3600_000)).getTime() / 1000);
     const base = config.PUBLIC_URL.replace(/\/$/, '');
-    return { url: `${base}/pay/${input.paymentId}?e=${exp}&s=${payPageSig(input.paymentId, exp)}` };
+    const gateway = config.CP_GATEWAY_CHECKOUT_ON;
+    return { url: `${base}/pay/${input.paymentId}?e=${exp}&s=${payPageSig(input.paymentId, exp, gateway)}${gateway ? '&terminal=gateway' : ''}` };
   }
 
   /** Тип уведомления берётся из адреса: /api/payments/cloudpayments/<kind> */
   parseWebhook(headers: Record<string, string | string[] | undefined>, body: Record<string, unknown>): ParsedWebhook {
     const { __raw, __kind, ...data } = body as Record<string, unknown> & { __raw?: string; __kind?: CpKind };
     const raw = typeof __raw === 'string' ? __raw : '';
-    const valid = cpVerify(raw, headers);
-    const kind = __kind ?? 'pay';
+    return this.parseNotification(__kind ?? 'pay', data, cpVerify(raw, headers));
+  }
+
+  parseNotification(kind: CpKind, data: Record<string, unknown>, valid: boolean, gateway = false): ParsedWebhook {
     const invoice = str(data.InvoiceId) || null;
     const subId = str(data.SubscriptionId) || (kind === 'recurrent' ? str(data.Id) : undefined) || null;
     const base = {
@@ -73,7 +78,7 @@ export class CloudPaymentsProvider implements PaymentProvider {
       providerSubscriptionId: subId,
       nextChargeDate: null as string | null,
       subscriptionActive: null as boolean | null,
-      customer: { email: str(data.Email), accountId: str(data.AccountId), token: str(data.Token) } as ParsedWebhook['customer'],
+      customer: { email: str(data.Email), accountId: str(data.AccountId), token: str(data.Token), ...(gateway ? { cloudPaymentsGateway: true } : {}) } as ParsedWebhook['customer'],
       test: ['1', 'true'].includes((str(data.TestMode) ?? '').toLowerCase()),
       raw: { ...data, customer_extra: str(data.AccountId) ? `tg:${str(data.AccountId)}` : undefined },
     };
@@ -106,12 +111,15 @@ export class CloudPaymentsProvider implements PaymentProvider {
 
   async setNextChargeDate(ref: SubscriptionRef, date: string, amount?: number) {
     // 12:00 по Москве = 09:00 UTC
-    await this.api('/subscriptions/update', { Id: ref.providerSubscriptionId, StartDate: `${date}T09:00:00`, ...(amount ? { Amount: amount, Currency: 'RUB' } : {}) });
+    const update = { Id: ref.providerSubscriptionId, StartDate: `${date}T09:00:00`, ...(amount ? { Amount: amount, Currency: 'RUB' } : {}) };
+    if (ref.customer.cloudPaymentsGateway) await cloudPaymentsGatewayOperation('/ops/update-subscription', update);
+    else await this.api('/subscriptions/update', update);
   }
 
   async setActive(ref: SubscriptionRef, active: boolean) {
     if (active) throw new Error('CloudPayments: отменённую подписку нельзя включить — нужна новая оплата');
-    await this.api('/subscriptions/cancel', { Id: ref.providerSubscriptionId });
+    if (ref.customer.cloudPaymentsGateway) await cloudPaymentsGatewayOperation('/ops/cancel-subscription', { Id: ref.providerSubscriptionId });
+    else await this.api('/subscriptions/cancel', { Id: ref.providerSubscriptionId });
   }
 }
 
