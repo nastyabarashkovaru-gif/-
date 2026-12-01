@@ -123,7 +123,7 @@ export async function billingRoutes(app: FastifyInstance) {
 
     /** Обратная связь перед отменой: причина и комментарий — в аналитику и владельцу в служебный бот */
     r.post('/api/subscription/cancel-feedback', async (req) => {
-      const { reason, comment } = parse(z.object({ reason: z.string().max(100), comment: z.string().trim().max(1000).optional() }), req.body);
+      const { reason, comment } = parse(z.object({ reason: z.string().trim().min(1).max(500), comment: z.string().trim().max(1000).optional() }), req.body);
       const user = req.user!;
       const sub = await prisma.subscription.findFirst({ where: { userId: user.id }, include: { tariff: true }, orderBy: { createdAt: 'desc' } });
       await track({ userId: user.id, eventName: 'cancel_step_view', screenId: 'S39', tariffId: sub?.tariffId, metadata: { step: 'feedback', reason, comment } });

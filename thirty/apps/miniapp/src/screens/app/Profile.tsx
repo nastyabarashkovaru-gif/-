@@ -176,8 +176,6 @@ export function MyQuestionnaire() {
   );
 }
 
-const REASONS = ['Слишком дорого', 'Не хватает времени', 'Не вижу результата', 'Не подошёл формат', 'Другая причина'];
-
 type HomeLite = { stats?: { percent: number; dayNumber: number | null }; goals?: { title: string; numeric: boolean; unit: string; current: number | null; progress: number | null; planPercent: number | null }[] };
 
 /**
@@ -191,15 +189,15 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
   const { me } = useMe();
   const [step, setStep] = useState(1);
   const [reason, setReason] = useState('');
-  const [comment, setComment] = useState('');
-  const [sent, setSent] = useState(false);
+  const [feedbackDone, setFeedbackDone] = useState(false);
   const [busy, setBusy] = useState(false);
   const [until, setUntil] = useState<string | null>(null);
   const [home, setHome] = useState<HomeLite | null>(null);
   useEffect(() => {
     if (!open) return;
     setStep(1);
-    setSent(false);
+    setReason('');
+    setFeedbackDone(false);
     setUntil(null);
     void api<HomeLite>('/api/home').then(setHome).catch(() => undefined);
   }, [open]);
@@ -211,12 +209,17 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
   const days = home?.stats?.dayNumber ?? 0;
   const goalPct = goal ? (goal.numeric && goal.progress !== null ? goal.progress : goal.planPercent ?? home?.stats?.percent ?? 0) : 0;
   const months = `${sub.months} ${plural(sub.months, 'месяц', 'месяца', 'месяцев')}`;
+  const feedback = reason.trim();
 
-  const sendFeedback = async () => {
+  const continueCancellation = async () => {
+    if (!feedback) {
+      setFeedbackDone(true);
+      return;
+    }
     setBusy(true);
     try {
-      await api('/api/subscription/cancel-feedback', { body: { reason, comment: comment.trim() || undefined } });
-      setSent(true);
+      await api('/api/subscription/cancel-feedback', { body: { reason: feedback } });
+      setFeedbackDone(true);
     } catch (e) {
       toast(errorText(e));
     } finally {
@@ -228,8 +231,7 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
   const cancelNow = async () => {
     setBusy(true);
     try {
-      void api('/api/subscription/cancel-step', { body: { step: 4, reason } }).catch(() => undefined);
-      const r = await api<{ paidUntil: string }>('/api/subscription/cancel', { body: { reason: [reason, comment.trim()].filter(Boolean).join(': ') || undefined } });
+      const r = await api<{ paidUntil: string }>('/api/subscription/cancel', { body: { reason: feedback || undefined } });
       setUntil(String(r.paidUntil).slice(0, 10));
       setStep(5);
     } catch (e) {
@@ -302,21 +304,17 @@ export function CancelPopups({ open, onClose, sub }: { open: boolean; onClose: (
         <>
           <span className="ic lg" style={{ alignSelf: 'center' }}><MessageCircleHeart size={30} strokeWidth={1.8} /></span>
           <h2 className="hero" style={{ fontSize: 22 }}>Может, мы сможем помочь?</h2>
-          <p className="lead" style={{ fontSize: 15 }}>Расскажи, почему хочешь уйти. Возможно, мы сможем найти решение.</p>
-          {!sent ? (
+          {!feedbackDone ? (
             <>
-              <div className="h3">Что стало причиной?</div>
-              <div role="radiogroup">
-                {REASONS.map((r) => (
-                  <button key={r} type="button" className={`radio ${reason === r ? 'on' : ''}`} role="radio" aria-checked={reason === r} onClick={() => setReason(r)}><i />{r}</button>
-                ))}
-              </div>
-              <textarea className="textarea" placeholder="Что именно не понравилось? Нам важно каждое слово" maxLength={1000} value={comment} onChange={(e) => setComment(e.target.value)} />
-              <button className="btn btn-primary" disabled={!reason || busy} onClick={sendFeedback}>{busy ? 'Отправляем…' : 'Отправить обратную связь'}</button>
+              <label className="field">
+                <span>Опишите, почему хотите отказаться от подписки</span>
+                <textarea className="textarea" rows={4} placeholder="Ваш ответ (необязательно)" maxLength={500} value={reason} disabled={busy} onChange={(e) => setReason(e.target.value)} />
+              </label>
+              <button className="btn btn-primary" disabled={busy} onClick={continueCancellation}>{busy ? 'Отправляем…' : feedback ? 'Отправить обратную связь' : 'Продолжить без ответа'}</button>
             </>
           ) : (
             <>
-              <div className="banner ok center">Спасибо! Мы прочитаем каждое слово 💜</div>
+              {feedback && <div className="banner ok center">Спасибо! Мы прочитаем каждое слово 💜</div>}
               <div style={{ background: 'var(--bg)', borderRadius: 16, padding: 14 }}>
                 <span className="row h3" style={{ gap: 8 }}><Headphones size={18} color="var(--accent)" />Наша поддержка на связи</span>
                 <div className="muted small" style={{ marginTop: 6 }}>Если остались вопросы по подписке — <button className="link-btn" style={{ display: 'inline', padding: 0, fontSize: 'inherit' }} onClick={() => openTelegram(me?.support ?? 'https://t.me/barashkova_a')}>напиши нам</button>, команда поможет.</div>
