@@ -44,8 +44,8 @@ async function start(id: number) {
 
 it('показывает декабрьские сообщения и переключает набор с 14 декабря на 11 января по Москве', async () => {
   const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
-  expect(['2026-12-01', '2026-12-14', '2026-12-15', '2027-01-01', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
-    '2026-12-14', '2026-12-14', '2027-01-11', '2027-01-11', '2027-01-11', '2027-01-14',
+  expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
+    '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-11', '2027-01-11', '2027-01-14',
   ]);
   const promo = await prisma.promo.findUniqueOrThrow({ where: { code: 'СТАРТ' } });
   expect(await promoWindow(promo, new Date('2026-12-13T09:00:00Z'))).not.toBeNull();
@@ -60,12 +60,14 @@ it('показывает декабрьские сообщения и перек
   const welcome = calls.at(-1)!;
   expect(welcome).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-welcome-december-2026\.jpg$/) } });
   expect(welcome.body.caption).toContain('<b>спокойно подготовить себя и свою жизнь к 2027 году</b>');
+  expect(welcome.body.caption).toContain('<b>СТАРТ УЖЕ 1 ДЕКАБРЯ 🔥‼️</b>');
   expect(welcome.body.caption).toContain('<b>ОТКРЫВАЙ <a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a></b>');
   expect(welcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
 
   clock.set('2026-12-14T20:52:00Z');
   await start(341);
   expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-december-2026\.jpg$/);
+  expect(calls.at(-1)?.body.caption).toContain('<b>СТАРТ УЖЕ 14 ДЕКАБРЯ 🔥‼️</b>');
   const app = await getApp();
   const click = await app.inject({
     method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },

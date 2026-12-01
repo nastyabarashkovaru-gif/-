@@ -1,5 +1,6 @@
 export const DECEMBER_SALES_OPEN = '2026-12-01';
 export const DECEMBER_START = '2026-12-14';
+export const DECEMBER_STARTS = [DECEMBER_SALES_OPEN, '2026-12-05', '2026-12-09', DECEMBER_START];
 export const JANUARY_START = '2027-01-11';
 
 const messages = {
@@ -24,6 +25,8 @@ const messages = {
 Без гонки за результатами и лишнего давления. <b>В комфортном для каждого темпе</b> 🫂
 
 Давай вместе подготовимся к 2027 году! Чтобы войти в него правильно!
+
+<b>СТАРТ УЖЕ {start_date} 🔥‼️</b>
 
 👉 Чтоб узнать подробнее, <b>ОТКРЫВАЙ <a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a></b> (6 мин) или читай <b><a href="{rules_url}">ЭТОТ ФАЙЛ</a></b>.`,
   },
