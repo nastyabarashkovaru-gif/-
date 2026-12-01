@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { config } from '../config';
 import type { CreatePaymentInput, ParsedWebhook, PaymentProvider, SubscriptionRef } from './types';
-import { cloudPaymentsGatewayOperation } from './cloudpaymentsGateway';
+import { cloudPaymentsGatewayOperation, isCloudPaymentsHostedUrl } from './cloudpaymentsGateway';
 
 /**
  * CloudPayments. Оплата — на нашей странице /pay/:id с виджетом CloudPayments (подписка создаётся виджетом:
@@ -53,6 +53,10 @@ export function sharesCloudPaymentsTerminal() {
   return Boolean(config.CP_GATEWAY_PUBLIC_ID && config.CP_GATEWAY_PUBLIC_ID === config.CP_PUBLIC_ID);
 }
 
+export function cloudPaymentsDescription(months: number) {
+  return `Тариф "${months * 30}" (Оказание услуг доп.образования согл. патента N4205250008004)`;
+}
+
 export class CloudPaymentsProvider implements PaymentProvider {
   name = 'cloudpayments' as const;
 
@@ -60,6 +64,17 @@ export class CloudPaymentsProvider implements PaymentProvider {
     const exp = Math.floor((input.linkExpiresAt ?? new Date(Date.now() + 24 * 3600_000)).getTime() / 1000);
     const base = config.PUBLIC_URL.replace(/\/$/, '');
     const gateway = config.CP_GATEWAY_CHECKOUT_ON;
+    if (gateway && config.CP_HOSTED_CHECKOUT_ON && input.recurrent) {
+      const { period, amount, startDate } = input.recurrent;
+      const date = startDate.slice(0, 10).split('-').reverse().join('.');
+      const description = `${cloudPaymentsDescription(period)}. Автопродление с ${date}, ${amount} ₽ каждые ${period} мес.`;
+      const result = await cloudPaymentsGatewayOperation<{ url?: string }>('/ops/create-order', {
+        invoiceId: input.paymentId, accountId: input.userId, amount: input.amount, description, expiresAt: new Date(exp * 1000).toISOString(),
+        successUrl: input.successUrl, returnUrl: input.returnUrl, recurrent: { ...input.recurrent, interval: 'Month' },
+      });
+      if (!result.url || !isCloudPaymentsHostedUrl(result.url)) throw new Error('CloudPayments returned an invalid checkout URL');
+      return { url: result.url };
+    }
     return { url: `${base}/pay/${input.paymentId}?e=${exp}&s=${payPageSig(input.paymentId, exp, gateway)}${gateway ? '&terminal=gateway' : ''}` };
   }
 

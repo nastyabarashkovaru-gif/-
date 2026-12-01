@@ -6,6 +6,7 @@ export interface CreatePaymentInput {
   providerSubscriptionId: number | null;
   userId: string;
   linkExpiresAt?: Date;
+  recurrent?: { period: number; amount: number; startDate: string };
   successUrl: string;
   returnUrl: string;
   notificationUrl: string;

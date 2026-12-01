@@ -40,6 +40,7 @@ const schema = z.object({
   CP_GATEWAY_SHARED_SECRET: z.string().trim().default(''),
   CP_GATEWAY_PUBLIC_ID: z.string().trim().default(''),
   CP_GATEWAY_CHECKOUT_ON: bool,
+  CP_HOSTED_CHECKOUT_ON: bool,
   S3_ENDPOINT: z.string().default(''),
   S3_REGION: z.string().default('ru-central1'),
   S3_BUCKET: z.string().default(''),
@@ -73,5 +74,6 @@ if (isProd) {
   if (config.PAYMENT_PROVIDER === 'mock' && !config.ALLOW_SANDBOX_PAYMENTS) problems.push('PAYMENT_PROVIDER=mock in production (set ALLOW_SANDBOX_PAYMENTS=true only on staging)');
   if (config.PAYMENT_PROVIDER === 'cloudpayments' && (!config.CP_PUBLIC_ID || !config.CP_API_SECRET)) problems.push('CP_PUBLIC_ID / CP_API_SECRET not configured');
   if (config.CP_GATEWAY_CHECKOUT_ON && (config.PAYMENT_PROVIDER !== 'cloudpayments' || !config.CP_GATEWAY_URL.startsWith('https://') || config.CP_GATEWAY_SHARED_SECRET.length < 32 || !config.CP_GATEWAY_PUBLIC_ID)) problems.push('New CloudPayments checkout is not configured');
+  if (config.CP_HOSTED_CHECKOUT_ON && !config.CP_GATEWAY_CHECKOUT_ON) problems.push('Hosted CloudPayments checkout requires the gateway');
   if (problems.length) throw new Error(`Unsafe production config: ${problems.join('; ')}`);
 }

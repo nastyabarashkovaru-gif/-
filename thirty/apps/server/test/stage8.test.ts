@@ -33,6 +33,56 @@ async function notify(kind: string, data: Record<string, string | number>, sign 
 }
 
 describe('CloudPayments', () => {
+  it('кнопка бота и Mini App открывают личную форму CloudPayments с правильным сроком автопродления', async () => {
+    clock.set('2026-10-21T09:00:00Z');
+    const saved = { gateway: config.CP_GATEWAY_CHECKOUT_ON, hosted: config.CP_HOSTED_CHECKOUT_ON, publicId: config.CP_GATEWAY_PUBLIC_ID, url: config.CP_GATEWAY_URL, secret: config.CP_GATEWAY_SHARED_SECRET, tribute: config.TRIBUTE_VERIFIED_ACCESS, tributeOnly: config.BOT_TRIBUTE_ONLY };
+    const hosted = 'https://orders.cloudpayments.ru/d/hosted-test-order';
+    config.CP_GATEWAY_CHECKOUT_ON = true;
+    config.CP_HOSTED_CHECKOUT_ON = true;
+    config.CP_GATEWAY_PUBLIC_ID = config.CP_PUBLIC_ID;
+    config.CP_GATEWAY_URL = 'https://gateway.example';
+    config.CP_GATEWAY_SHARED_SECRET = 'test-secret-for-hosted-cloudpayments-gateway';
+    config.TRIBUTE_VERIFIED_ACCESS = true;
+    config.BOT_TRIBUTE_ONLY = false;
+    const orders: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', async (url: URL, init: { body: Buffer }) => {
+      expect(url.href).toBe('https://gateway.example/ops/create-order');
+      orders.push(JSON.parse(init.body.toString()));
+      return Response.json({ ok: true, url: hosted });
+    });
+    try {
+      await api('POST', '/api/consents', U, { kinds: ['offer', 'personal_data'] });
+      const request = { tariffId: 'm3', idempotencyKey: 'hosted-miniapp' };
+      const checkout = await api('POST', '/api/checkout', U, request);
+      expect(checkout.body).toMatchObject({ url: hosted, amount: 2990 });
+      expect((await api('POST', '/api/checkout', U, request)).body).toEqual(checkout.body);
+      expect(orders).toHaveLength(1);
+      expect(orders[0]).toMatchObject({ invoiceId: checkout.body.paymentId, accountId: String(U), amount: 2990, recurrent: { interval: 'Month', period: 3, amount: 2990, startDate: '2027-01-28T09:00:00' } });
+      expect(orders[0].description).toContain('28.01.2027');
+      const app = await getApp();
+      const bot = await app.inject({ method: 'GET', url: `/pay/new/${payToken(BigInt(U), 'm6')}` });
+      expect(bot.statusCode).toBe(302);
+      expect(bot.headers.location).toBe(hosted);
+      expect(orders[1]).toMatchObject({ recurrent: { period: 6, startDate: '2027-04-28T09:00:00' } });
+
+      const path = '/api/payments/cloudpayments-gateway/pay';
+      const type = 'application/x-www-form-urlencoded';
+      const body = Buffer.from(new URLSearchParams({ InvoiceId: checkout.body.paymentId, AccountId: String(U), Currency: 'RUB', Amount: '2990', TransactionId: '9601', SubscriptionId: 'sc_hosted123', TestMode: '1' }).toString());
+      const paid = await app.inject({ method: 'POST', url: path, headers: relayHeaders(path, type, body), payload: body });
+      expect(paid.json()).toEqual({ code: 0 });
+      expect(await prisma.flowMembership.count()).toBe(3);
+      expect(await prisma.paymentAccessDelivery.count()).toBe(1);
+    } finally {
+      config.CP_GATEWAY_CHECKOUT_ON = saved.gateway;
+      config.CP_HOSTED_CHECKOUT_ON = saved.hosted;
+      config.CP_GATEWAY_PUBLIC_ID = saved.publicId;
+      config.CP_GATEWAY_URL = saved.url;
+      config.CP_GATEWAY_SHARED_SECRET = saved.secret;
+      config.TRIBUTE_VERIFIED_ACCESS = saved.tribute;
+      config.BOT_TRIBUTE_ONLY = saved.tributeOnly;
+    }
+  });
+
   it.each(['pk_new_terminal', 'pk_test'])('выдаёт и продлевает доступ через шлюз терминала %s', async (publicId) => {
     clock.set('2026-10-21T09:00:00Z');
     const saved = { gateway: config.CP_GATEWAY_CHECKOUT_ON, publicId: config.CP_GATEWAY_PUBLIC_ID, secret: config.CP_GATEWAY_SHARED_SECRET, tribute: config.TRIBUTE_VERIFIED_ACCESS };
