@@ -7,7 +7,7 @@ import { conflict, notFound } from '../http';
 import { getSetting } from '../settings';
 import { paymentProvider } from '../payments';
 import type { ParsedWebhook } from '../payments/types';
-import { appUrl, deactivateAtProvider, syncChargeDate } from './billing';
+import { appUrl, deactivateAtProvider, paymentForCheckout, syncChargeDate } from './billing';
 import { ensureFlow, planningMembership } from './flows';
 import { track } from './analytics';
 import { paymentAlert } from './paymentAlerts';
@@ -85,29 +85,30 @@ export async function upgradeOffer(userId: bigint) {
 export async function createUpgradeCheckout(userId: bigint, idempotencyKey: string, toId?: string) {
   const c = await upgradeContext(userId, toId);
   if (!c) throw conflict('upgrade_unavailable', 'Повысить тариф сейчас нельзя — напиши в поддержку, поможем');
-  const key = `upgrade:${userId}:${idempotencyKey}`;
-  const existing = await prisma.payment.findUnique({ where: { idempotencyKey: key } });
-  if (existing) return { paymentId: existing.id, url: existing.paymentUrl!, amount: existing.amount };
-  const payment = await prisma.payment.create({
-    data: {
-      userId, kind: 'upgrade', tariffId: c.target.id, priceVariant: c.promo ? 'promo' : 'regular', amount: c.amount, subscriptionId: c.sub.id,
-      coversFromFlow: toDbDate(c.firstFlow), months: c.target.months, idempotencyKey: key, status: 'initiated', provider: paymentProvider().name,
-    },
+  const key = `${config.CP_HOSTED_CHECKOUT_ON ? 'hosted_upgrade' : 'upgrade'}:${userId}:${idempotencyKey}`;
+  const payment = await paymentForCheckout({
+    userId, kind: 'upgrade', tariffId: c.target.id, priceVariant: c.promo ? 'promo' : 'regular', amount: c.amount, subscriptionId: c.sub.id,
+    coversFromFlow: toDbDate(c.firstFlow), months: c.target.months, idempotencyKey: key, status: 'initiated', provider: paymentProvider().name,
+    createdAt: clock.now(),
   });
+  if (payment.tariffId !== c.target.id) throw conflict('idempotency_mismatch');
+  if (payment.paymentUrl) return { paymentId: payment.id, url: payment.paymentUrl, amount: payment.amount };
+  const recurrent = await upgradeRecurrent(payment);
   const { url } = await paymentProvider().createPayment({
     paymentId: payment.id,
-    amount: c.amount,
+    amount: payment.amount,
     title: `30 дней — повышение до «${c.target.title}»`,
     providerSubscriptionId: null,
     userId: userId.toString(),
-    linkExpiresAt: new Date(clock.now().getTime() + 24 * 3600_000),
+    linkExpiresAt: new Date(payment.createdAt.getTime() + 24 * 3600_000),
+    recurrent: recurrent ?? undefined,
     successUrl: appUrl(`pay_${payment.id}`),
     returnUrl: appUrl(`pay_${payment.id}`),
     notificationUrl: `${config.PUBLIC_URL}/api/payments/${paymentProvider().name}/webhook`,
   });
-  await prisma.payment.update({ where: { id: payment.id }, data: { paymentUrl: url, status: 'pending' } });
-  await track({ userId, eventName: 'payment_start', tariffId: c.target.id, metadata: { amount: c.amount, paymentId: payment.id, upgrade: true } });
-  return { paymentId: payment.id, url, amount: c.amount };
+  await prisma.payment.updateMany({ where: { id: payment.id, status: { in: ['initiated', 'pending'] } }, data: { paymentUrl: url, status: 'pending' } });
+  await track({ userId, eventName: 'payment_start', tariffId: c.target.id, metadata: { amount: payment.amount, paymentId: payment.id, upgrade: true }, dedupeKey: `payment_start:${payment.id}` });
+  return { paymentId: payment.id, url, amount: payment.amount };
 }
 
 /** Автопродление после повышения: цена 3 месяцев, первое списание — 28-го последнего оплаченного месяца */

@@ -19,8 +19,8 @@ import {
 } from '../modules/billing';
 
 import { offerDoc, privacyDoc } from '../legal/docs';
-import { CloudPaymentsProvider, cpAmount, cpVerify, payPageSig, sharesCloudPaymentsTerminal, type CpKind } from '../payments/cloudpayments';
-import { relayVerified } from '../payments/cloudpaymentsGateway';
+import { CloudPaymentsProvider, cloudPaymentsDescription, cpAmount, cpVerify, payPageSig, sharesCloudPaymentsTerminal, type CpKind } from '../payments/cloudpayments';
+import { isCloudPaymentsHostedUrl, relayVerified } from '../payments/cloudpaymentsGateway';
 import { chargeDateFor, coverage, fromDbDate, planRenewal } from '@thirty/domain';
 import { applyPromo } from '../modules/promos';
 import { escAdmin, notifyAdmins } from '../modules/adminBot';
@@ -243,6 +243,7 @@ export async function billingRoutes(app: FastifyInstance) {
       const { trackButtonClick } = await import('../modules/bot');
       if (q.m && q.k) await trackButtonClick(t.userId, q.m, q.k, { paymentId: r.paymentId }).catch(() => undefined);
       await track({ userId: t.userId, eventName: 'bot_pay_click', tariffId: t.tariffId, metadata: { paymentId: r.paymentId, tracked: Boolean(q.m && q.k) } });
+      if (isCloudPaymentsHostedUrl(r.url)) await track({ userId: t.userId, eventName: 'pay_page_view', tariffId: t.tariffId, metadata: { paymentId: r.paymentId }, dedupeKey: `pay_page_view:${r.paymentId}` });
       return reply.redirect(r.url, 302);
     } catch (e) {
       const msg = (e as Error).message || 'Не получилось открыть оплату';
@@ -298,7 +299,7 @@ export async function billingRoutes(app: FastifyInstance) {
     const title = tariff ? `«30 дней» — тариф «${tariff.title}»` : '«30 дней»';
     // Назначение платежа в CloudPayments (14.11): дни по тарифу — 1 мес. = 30, 3 мес. = 90, 6 мес. = 180
     const months = tariff?.months ?? p.months ?? 1;
-    const description = `Тариф "${months * 30}" (Оказание услуг доп.образования согл. патента N4205250008004)`;
+    const description = cloudPaymentsDescription(months);
     const params = {
       publicId: throughGateway ? config.CP_GATEWAY_PUBLIC_ID : config.CP_PUBLIC_ID,
       description,

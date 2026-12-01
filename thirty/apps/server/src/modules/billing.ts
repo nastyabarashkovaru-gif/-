@@ -11,6 +11,7 @@ import { badRequest, conflict, forbidden, HttpError, notFound } from '../http';
 import { getSetting } from '../settings';
 import { paymentProvider } from '../payments';
 import { sharesCloudPaymentsTerminal } from '../payments/cloudpayments';
+import { isCloudPaymentsHostedUrl } from '../payments/cloudpaymentsGateway';
 import type { ParsedWebhook, SubscriptionRef } from '../payments/types';
 import { ensureFlow } from './flows';
 import { redeemOnPayment } from './promos';
@@ -23,7 +24,7 @@ import { registerBotConversion } from './bot';
 export const LIVE_STATUSES = ['prestart', 'active', 'past_due', 'canceled_at_period_end'] as const;
 
 export function isGatewayCheckout(payment: Pick<Payment, 'paymentUrl'>) {
-  return Boolean(payment.paymentUrl && new URLSearchParams(payment.paymentUrl.split('?')[1]).get('terminal') === 'gateway');
+  return Boolean(payment.paymentUrl && (isCloudPaymentsHostedUrl(payment.paymentUrl) || new URLSearchParams(payment.paymentUrl.split('?')[1]).get('terminal') === 'gateway'));
 }
 
 const isGatewaySubscription = (sub: Pick<Subscription, 'providerCustomer'>) =>
@@ -158,6 +159,16 @@ export function monthName(iso: ISODate) {
   const names = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
   return `${names[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
 }
+
+export async function paymentForCheckout(data: Prisma.PaymentUncheckedCreateInput) {
+  const where = { idempotencyKey: data.idempotencyKey };
+  try {
+    return await prisma.payment.upsert({ where, update: {}, create: data });
+  } catch (error) {
+    if (!isUniqueViolation(error)) throw error;
+    return prisma.payment.findUniqueOrThrow({ where });
+  }
+}
 function fromDbDateEnd(lastFlow: ISODate) {
   return addMonths(lastFlow, 1);
 }
@@ -180,12 +191,8 @@ export async function createCheckout(userId: bigint, tariffId: string, idempoten
   const backPrice = back ? await comebackPrice(back, tariffId) : null;
   if (comeback && (!back || !backPrice)) throw conflict('comeback_expired', 'Время предложения по прежней цене закончилось');
 
-  const key = `${config.CP_GATEWAY_CHECKOUT_ON ? 'gateway_checkout' : 'checkout'}:${userId}:${idempotencyKey}`;
-  const existing = await prisma.payment.findUnique({ where: { idempotencyKey: key } });
-  if (existing) {
-    if (existing.tariffId !== tariffId) throw conflict('idempotency_mismatch');
-    return { paymentId: existing.id, url: existing.paymentUrl!, amount: existing.amount };
-  }
+  const checkout = config.CP_HOSTED_CHECKOUT_ON ? 'hosted_checkout' : config.CP_GATEWAY_CHECKOUT_ON ? 'gateway_checkout' : 'checkout';
+  const key = `${checkout}:${userId}:${idempotencyKey}`;
 
   // Скидка действует всегда (14.11): таймер и «скидка сгорела» — игровые сообщения, по старой ссылке из бота тоже цена со скидкой
   const q0 = quote(tariff, true);
@@ -193,35 +200,40 @@ export async function createCheckout(userId: bigint, tariffId: string, idempoten
   const q = back && backPrice ? { ...q0, price: backPrice.price, variant: backPrice.variant ?? (await prisma.subscription.findFirst({ where: { userId }, orderBy: { createdAt: 'desc' } }))?.priceVariant ?? q0.variant } : q0;
   const plan = plan0;
 
-  const payment = await prisma.payment.create({
-    data: {
-      userId,
-      kind: 'initial',
-      tariffId,
-      priceVariant: q.variant,
-      amount: q.price,
-      coversFromFlow: toDbDate(plan.firstFlow),
-      months: tariff.months,
-      idempotencyKey: key,
-      status: 'initiated',
-      provider: paymentProvider().name,
-    },
+  const payment = await paymentForCheckout({
+    userId,
+    kind: 'initial',
+    tariffId,
+    priceVariant: q.variant,
+    amount: q.price,
+    coversFromFlow: toDbDate(plan.firstFlow),
+    months: tariff.months,
+    idempotencyKey: key,
+    status: 'initiated',
+    provider: paymentProvider().name,
+    createdAt: clock.now(),
   });
+  if (payment.tariffId !== tariffId) throw conflict('idempotency_mismatch');
+  if (payment.paymentUrl) return { paymentId: payment.id, url: payment.paymentUrl, amount: payment.amount };
+  const months = payment.months ?? tariff.months;
+  const firstFlow = payment.coversFromFlow ? fromDbDate(payment.coversFromFlow) : plan.firstFlow;
+  const chargeDate = chargeDateFor(addMonths(firstFlow, months - 1));
   const { url } = await paymentProvider().createPayment({
     paymentId: payment.id,
-    amount: q.price,
+    amount: payment.amount,
     title: `30 дней — ${tariff.title}`,
     providerSubscriptionId: null,
     userId: userId.toString(),
-    linkExpiresAt: back ? new Date(back.expiresAt.getTime() + 15 * 60_000) : new Date(clock.now().getTime() + 24 * 3600_000),
+    linkExpiresAt: back ? new Date(back.expiresAt.getTime() + 15 * 60_000) : new Date(payment.createdAt.getTime() + 24 * 3600_000),
+    recurrent: { period: months, amount: payment.amount, startDate: `${chargeDate}T09:00:00` },
     successUrl: appUrl(`pay_${payment.id}`),
     returnUrl: appUrl(`pay_${payment.id}`),
     notificationUrl: `${config.PUBLIC_URL}/api/payments/${paymentProvider().name}/webhook`,
   });
-  await prisma.payment.update({ where: { id: payment.id }, data: { paymentUrl: url, status: 'pending' } });
+  await prisma.payment.updateMany({ where: { id: payment.id, status: { in: ['initiated', 'pending'] } }, data: { paymentUrl: url, status: 'pending' } });
   await prisma.user.update({ where: { id: userId }, data: { onboardingStage: 'checkout' } });
-  await track({ userId, eventName: 'payment_start', screenId: 'S07', tariffId, metadata: { amount: q.price, variant: q.variant, paymentId: payment.id } });
-  return { paymentId: payment.id, url, amount: q.price };
+  await track({ userId, eventName: 'payment_start', screenId: 'S07', tariffId, metadata: { amount: payment.amount, variant: payment.priceVariant, paymentId: payment.id }, dedupeKey: `payment_start:${payment.id}` });
+  return { paymentId: payment.id, url, amount: payment.amount };
 }
 
 /**
@@ -596,24 +608,30 @@ async function handleGatewayRefund(p: ParsedWebhook) {
 export async function createDebtPayment(userId: bigint) {
   const sub = await prisma.subscription.findFirst({ where: { userId, status: 'past_due' }, include: { tariff: true } });
   if (!sub) throw conflict('no_debt', 'Задолженности нет');
-  const key = `debt:${sub.id}:${fromDbDate(sub.paidThroughFlow)}`;
-  const existing = await prisma.payment.findUnique({ where: { idempotencyKey: key } });
-  if (existing && existing.status !== 'failed') return { paymentId: existing.id, url: existing.paymentUrl!, amount: existing.amount };
-  const payment = existing
-    ? await prisma.payment.update({ where: { id: existing.id }, data: { status: 'initiated', failureReason: null } })
-    : await prisma.payment.create({ data: { userId, subscriptionId: sub.id, kind: 'debt', tariffId: sub.tariffId, amount: sub.renewalPrice, idempotencyKey: key, priceVariant: sub.priceVariant } });
+  const term = `${sub.id}:${fromDbDate(sub.paidThroughFlow)}`;
+  const now = clock.now();
+  const dayMs = 24 * 3600_000;
+  const activeHostedOrder = config.CP_HOSTED_CHECKOUT_ON ? await prisma.payment.findFirst({
+    where: { idempotencyKey: { startsWith: `hosted_debt:${term}:` }, createdAt: { gt: new Date(now.getTime() - dayMs) } }, orderBy: { createdAt: 'desc' },
+  }) : null;
+  const key = config.CP_HOSTED_CHECKOUT_ON ? `hosted_debt:${term}:${Math.floor(now.getTime() / dayMs)}` : `debt:${term}`;
+  const payment = activeHostedOrder ?? await paymentForCheckout({ userId, subscriptionId: sub.id, kind: 'debt', tariffId: sub.tariffId, amount: sub.renewalPrice, idempotencyKey: key, priceVariant: sub.priceVariant, createdAt: now });
+  if (payment.paymentUrl && payment.status !== 'failed') return { paymentId: payment.id, url: payment.paymentUrl, amount: payment.amount };
+  const plan = planRenewal(fromDbDate(sub.paidThroughFlow), sub.tariff.months);
   const { url } = await paymentProvider().createPayment({
     paymentId: payment.id,
-    amount: sub.renewalPrice,
+    amount: payment.amount,
     title: `30 дней — продление (${sub.tariff.title})`,
     providerSubscriptionId: null,
     userId: userId.toString(),
+    linkExpiresAt: new Date((config.CP_HOSTED_CHECKOUT_ON ? payment.createdAt : now).getTime() + dayMs),
+    recurrent: { period: sub.tariff.months, amount: sub.renewalPrice, startDate: `${plan.nextChargeDate}T09:00:00` },
     successUrl: appUrl(`pay_${payment.id}`),
     returnUrl: appUrl('profile'),
     notificationUrl: `${config.PUBLIC_URL}/api/payments/${paymentProvider().name}/webhook`,
   });
-  await prisma.payment.update({ where: { id: payment.id }, data: { paymentUrl: url, status: 'pending' } });
-  return { paymentId: payment.id, url, amount: sub.renewalPrice };
+  await prisma.payment.updateMany({ where: { id: payment.id, status: { in: ['initiated', 'pending', 'failed'] } }, data: { paymentUrl: url, status: 'pending', failureReason: null } });
+  return { paymentId: payment.id, url, amount: payment.amount };
 }
 
 async function markDebtPaid(payment: Payment, p: ParsedWebhook) {

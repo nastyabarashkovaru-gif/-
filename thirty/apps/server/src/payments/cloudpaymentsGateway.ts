@@ -14,11 +14,14 @@ export function relayVerified(path: string, type: string, body: Buffer, time: un
   return actual.length === expected.length && timingSafeEqual(expected, actual);
 }
 
-export async function cloudPaymentsGatewayOperation(path: '/ops/update-subscription' | '/ops/cancel-subscription', input: object) {
+export const isCloudPaymentsHostedUrl = (value: string) => /^https:\/\/orders\.cloudpayments\.ru\/d\/[A-Za-z0-9_-]+$/.test(value);
+
+export async function cloudPaymentsGatewayOperation<T = object>(path: '/ops/create-order' | '/ops/update-subscription' | '/ops/cancel-subscription', input: object) {
   const url = new URL(path, config.CP_GATEWAY_URL);
   if (url.protocol !== 'https:' || config.CP_GATEWAY_SHARED_SECRET.length < 32) throw new Error('CloudPayments gateway is not configured');
   const body = Buffer.from(JSON.stringify(input));
   const r = await fetch(url, { method: 'POST', headers: relayHeaders(path, 'application/json', body), body, signal: AbortSignal.timeout(25000), redirect: 'error' });
-  const result = await r.json().catch(() => ({})) as { ok?: boolean; skipped?: string };
+  const result = await r.json().catch(() => ({})) as T & { ok?: boolean; skipped?: string };
   if (!r.ok || !result.ok || result.skipped) throw new Error(`CloudPayments gateway ${path}: ${result.skipped ?? r.status}`);
+  return result;
 }

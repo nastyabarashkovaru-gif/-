@@ -70,15 +70,47 @@ async function relay(kind: string, type: string, body: Buffer) {
   return result.code;
 }
 
-async function provider(path: string, body: object) {
+async function provider(path: string, body: object, requestId?: string) {
   const auth = Buffer.from(`${cpPublicId}:${cpSecret}`).toString('base64');
   const r = await fetch(`https://api.cloudpayments.ru${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${auth}` },
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Basic ${auth}`, ...(requestId ? { 'X-Request-ID': requestId } : {}) },
     body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(10000),
   });
   const result = await r.json() as { Success?: boolean; Model?: Record<string, unknown> };
   if (!r.ok || result.Success !== true) throw new Error(`provider_http_${r.status}`);
   return result.Model;
+}
+
+const hostedUrl = /^https:\/\/orders\.cloudpayments\.ru\/d\/[A-Za-z0-9_-]+$/;
+const invoiceIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+async function createHostedOrder(data: Record<string, any>) {
+  const { invoiceId, accountId, amount, description, successUrl, returnUrl, recurrent } = data;
+  const expiresAt = new Date(data.expiresAt);
+  const validReturn = (value: unknown) => typeof value === 'string' && /^https:\/\/t\.me\/[A-Za-z0-9_/]+(?:\?startapp=[A-Za-z0-9_-]+)?$/.test(value);
+  if (typeof invoiceId !== 'string' || !invoiceIdPattern.test(invoiceId) || typeof accountId !== 'string' || !/^\d{1,20}$/.test(accountId) ||
+      !Number.isSafeInteger(amount) || amount < 1 || typeof description !== 'string' || !description || description.length > 300 ||
+      !validReturn(successUrl) || !validReturn(returnUrl) || !(expiresAt.getTime() > Date.now()) ||
+      recurrent?.interval !== 'Month' || ![1, 3, 6].includes(recurrent.period) || !Number.isSafeInteger(recurrent.amount) || recurrent.amount < 1 ||
+      typeof recurrent.startDate !== 'string' || !/^\d{4}-\d{2}-\d{2}T09:00:00$/.test(recurrent.startDate) || !(Date.parse(`${recurrent.startDate}Z`) > Date.now())) {
+    throw new Error('invalid_hosted_order');
+  }
+  const [existing] = await db!`SELECT payment_url FROM cp_hosted_orders WHERE invoice_id = ${invoiceId} AND closed_at IS NULL AND expires_at > now()`;
+  if (existing) return { url: existing.payment_url };
+  const [closed] = await db!`SELECT 1 FROM cp_hosted_orders WHERE invoice_id = ${invoiceId}`;
+  if (closed) throw new Error('hosted_order_closed');
+  const model = await provider('/orders/create', {
+    Amount: amount, Currency: 'RUB', Description: description, InvoiceId: invoiceId, AccountId: accountId,
+    RequireConfirmation: false, SendEmail: false, SendSms: false, SendViber: false, CultureName: 'ru-RU',
+    OfferUri: new URL('/doc/offer', appOrigin).href, SuccessRedirectUrl: successUrl, FailRedirectUrl: returnUrl,
+    JsonData: { cloudpayments: { recurrent: { interval: recurrent.interval, period: recurrent.period, amount: recurrent.amount, startDate: recurrent.startDate } } },
+  }, `hosted-${invoiceId}`);
+  if (typeof model?.Url !== 'string' || !hostedUrl.test(model.Url) || typeof model.Id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(model.Id)) throw new Error('invalid_hosted_order_response');
+  await db!`INSERT INTO cp_hosted_orders (invoice_id, provider_order_id, payment_url, expires_at, cancel_after)
+    VALUES (${invoiceId}, ${model.Id}, ${model.Url}, ${expiresAt}, ${expiresAt}) ON CONFLICT (invoice_id) DO NOTHING`;
+  const [row] = await db!`SELECT payment_url FROM cp_hosted_orders WHERE invoice_id = ${invoiceId} AND closed_at IS NULL AND expires_at > now()`;
+  if (!row) throw new Error('hosted_order_closed');
+  return { url: row.payment_url };
 }
 
 async function setNotifications(reuseTerminal: boolean) {
@@ -109,6 +141,7 @@ async function operation(path: string, body: Buffer) {
     return { publicId: cpPublicId };
   }
   const data = JSON.parse(body.toString('utf8'));
+  if (path === '/ops/create-order') return createHostedOrder(data);
   if (path === '/ops/configure-notifications') return { addresses: await setNotifications(data.reusePublicId === cpPublicId) };
   if (path === '/ops/check-delivery') {
     const code = await relay('check', 'application/json', Buffer.from('{}'));
@@ -128,9 +161,10 @@ async function operation(path: string, body: Buffer) {
   return {};
 }
 
-const ops = new Set(['/ops/test', '/ops/configure-notifications', '/ops/check-delivery', '/ops/update-subscription', '/ops/cancel-subscription']);
+const ops = new Set(['/ops/test', '/ops/configure-notifications', '/ops/check-delivery', '/ops/create-order', '/ops/update-subscription', '/ops/cancel-subscription']);
 const db = database ? new SQL({ url: database, max: 5, connectionTimeout: 8 }) : null;
 let ready = false;
+let expiryRunning = false;
 
 const json = (body: object, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -154,7 +188,14 @@ Bun.serve({ hostname: '0.0.0.0', port, maxRequestBodySize: MAX_BODY_BYTES, async
   try {
     if (kind === 'check') return json({ code: await relay(kind, type, body) });
     const id = createHash('sha256').update(`${kind}\n`).update(body).digest('hex');
-    await db`INSERT INTO cp_webhook_outbox (id, kind, content_type, encrypted_body) VALUES (${id}, ${kind}, ${type}, ${encrypt(body)}) ON CONFLICT (id) DO NOTHING`;
+    await db.begin(async (tx) => {
+      await tx`INSERT INTO cp_webhook_outbox (id, kind, content_type, encrypted_body) VALUES (${id}, ${kind}, ${type}, ${encrypt(body)}) ON CONFLICT (id) DO NOTHING`;
+      if (kind === 'pay') {
+        const raw = body.toString('utf8');
+        const invoice = type === 'application/json' ? JSON.parse(raw)?.InvoiceId : new URLSearchParams(raw).get('InvoiceId');
+        if (typeof invoice === 'string' && invoiceIdPattern.test(invoice)) await tx`UPDATE cp_hosted_orders SET closed_at = now() WHERE invoice_id = ${invoice} AND closed_at IS NULL`;
+      }
+    });
     return json({ code: 0 });
   } catch { return json({ code: 13 }, 503); }
 } });
@@ -178,6 +219,19 @@ async function deliver() {
   }
 }
 
+async function expireHostedOrder() {
+  if (!db) return;
+  const [order] = await db`UPDATE cp_hosted_orders SET cancel_after = now() + interval '5 minutes'
+    WHERE invoice_id = (SELECT invoice_id FROM cp_hosted_orders WHERE closed_at IS NULL AND cancel_after <= now()
+      ORDER BY cancel_after LIMIT 1 FOR UPDATE SKIP LOCKED)
+    RETURNING invoice_id, provider_order_id`;
+  if (!order) return;
+  try {
+    await provider('/orders/cancel', { Id: order.provider_order_id }, `cancel-${order.invoice_id}`);
+    await db`UPDATE cp_hosted_orders SET closed_at = now() WHERE invoice_id = ${order.invoice_id} AND closed_at IS NULL`;
+  } catch { console.warn('[cloudpayments-gateway] hosted order expiration pending'); }
+}
+
 async function run() {
   if (!db || !shared || shared.length < 32 || !appOrigin || new URL(appOrigin).protocol !== 'https:') return;
   while (true) {
@@ -189,9 +243,20 @@ async function run() {
           next_attempt timestamptz NOT NULL DEFAULT now(), lease_until timestamptz, delivered_at timestamptz
         )`;
         await db`CREATE INDEX IF NOT EXISTS cp_outbox_due ON cp_webhook_outbox(next_attempt) WHERE delivered_at IS NULL`;
+        await db`CREATE TABLE IF NOT EXISTS cp_hosted_orders (
+          invoice_id text PRIMARY KEY, provider_order_id text NOT NULL, payment_url text NOT NULL,
+          expires_at timestamptz NOT NULL, cancel_after timestamptz NOT NULL, closed_at timestamptz
+        )`;
+        await db`CREATE INDEX IF NOT EXISTS cp_hosted_orders_due ON cp_hosted_orders(cancel_after) WHERE closed_at IS NULL`;
         ready = true;
       }
-      if (cpSecret && cpPublicId) await deliver();
+      if (cpSecret && cpPublicId) {
+        if (!expiryRunning) {
+          expiryRunning = true;
+          void expireHostedOrder().catch(() => console.warn('[cloudpayments-gateway] hosted expiration check failed')).finally(() => { expiryRunning = false; });
+        }
+        await deliver();
+      }
     } catch { ready = false; }
     await Bun.sleep(1000);
   }
