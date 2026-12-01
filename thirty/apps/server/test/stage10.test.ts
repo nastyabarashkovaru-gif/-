@@ -7,7 +7,8 @@ import { setAdminBotTransport } from '../src/modules/adminBot';
 import { config } from '../src/config';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
 import { MockProvider, signMock } from '../src/payments/mock';
-import { homeFunnel, homeMoney, homeRetention, resolveRange } from '../src/modules/adminHome';
+import { homeFunnel, homeMembers, homeMoney, homeRetention, resolveRange } from '../src/modules/adminHome';
+import { setSetting } from '../src/settings';
 
 beforeEach(resetDb);
 
@@ -63,10 +64,41 @@ describe('главный экран админки', () => {
     expect(m.tariffs.find((t) => t.id === 'm3')).toMatchObject({ count: 1, revenue: 2490, pct: 100 });
     expect(m.recent.map((p) => p.amount)).not.toContain(5000);
 
-    // удержание: 6 продлила на октябрь, 10 — нет; у 1 срок ещё не наступил
+    // У 10 повторный платёж на возврат не даёт продления, у 1 срок ещё не наступил.
+    const duplicate = await pay(10, { kind: 'initial', status: 'paid', amount: 999, at: '2026-10-20T08:00:00Z', from: '2026-10-01', months: 1 });
+    await prisma.payment.update({ where: { id: duplicate.id }, data: { needsRefund: true } });
     const ret = await homeRetention(await resolveRange({ period: '30d' }));
     expect(ret).toMatchObject({ due: 2, renewed: 1, notRenewed: 1, renewedPct: 50, churnPct: 50 });
     expect(ret.cohorts.find((c) => c.month === '2026-09-01')).toMatchObject({ size: 2, cells: [100, 50, null, null, null, null] });
+  });
+
+  it('считает уникальных участников и начатые месяцы, включая активный челлендж прошлого потока', async () => {
+    clock.set('2026-12-10T09:00:00Z');
+    const rows = [
+      [1, '2026-09-01', 'finished'],
+      [1, '2026-10-01', 'finished'],
+      [1, '2026-11-01', 'active'],
+      [1, '2026-12-01', 'reserved'],
+      [2, '2026-12-01', 'active'],
+      [3, '2026-12-01', 'active'],
+      [4, '2026-10-01', 'finished'],
+      [5, '2026-12-01', 'revoked'],
+    ] as const;
+    for (const [userId, month, status] of rows) {
+      const { id } = await grantMembership(userId, month);
+      await prisma.flowMembership.update({ where: { id }, data: { status } });
+    }
+    await setSetting('flow.observers', ['3']);
+    const testMember = await grantMembership(6, '2026-12-01');
+    await prisma.flowMembership.update({
+      where: { id: testMember.id },
+      data: {
+        status: 'active',
+        subscription: { create: { userId: 6n, tariffId: 'm1', renewalPrice: 999, test: true, paidFromFlow: ts('2026-12-01'), paidThroughFlow: ts('2026-12-01') } },
+      },
+    });
+
+    expect(await homeMembers()).toMatchObject({ total: 3, activeNow: 2, activeByMonth: [1, 0, 1] });
   });
 });
 

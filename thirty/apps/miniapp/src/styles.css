@@ -113,6 +113,9 @@ img { max-width: 100%; display: block; }
 /* Белая с фиолетовой обводкой — «Оплатить зарубежной картой» (07.11) */
 .btn-ghost { background: #fff; color: var(--accent); border: 1.5px solid var(--accent); min-height: 54px; font-weight: 700; }
 .btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+.btn-cancel-feedback { background: #6c51df; }
+.btn-cancel-feedback:active { background: #5c42cf; }
+.btn-cancel-feedback:disabled { background: #e5e5e5; color: #555; opacity: 1; }
 .btn-sm { min-height: 40px; padding: 8px 14px; font-size: 14px; border-radius: 12px; width: auto; }
 .link-btn { border: 0; background: none; color: var(--muted-2); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; padding: 6px; align-self: center; }
 .link-accent { border: 0; background: none; color: var(--accent); font-size: 15px; font-weight: 600; cursor: pointer; padding: 8px; display: inline-flex; align-items: center; gap: 6px; align-self: center; }

@@ -102,7 +102,9 @@ function Shell({ me, can, logout }: { me: MeAdmin; can: (p: string) => boolean; 
   const nav = useNavigate();
   const tab = tabOf(loc.pathname);
   const isRoot = ROOTS.includes(loc.pathname);
-  useEffect(() => window.scrollTo(0, 0), [loc.pathname]);
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [loc.pathname]);
   return (
     <div className="app">
       {me.demo && <div className="demo-banner">Демоверсия · цифры демонстрационные</div>}
