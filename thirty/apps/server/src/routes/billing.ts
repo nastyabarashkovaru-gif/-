@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import qs from 'qs';
 import { z } from 'zod';
 import { storage } from '../lib/storage';
 import { communityCount } from '../modules/community';
@@ -14,11 +15,12 @@ import { getSetting, youtubeVideo } from '../settings';
 import { track } from '../modules/analytics';
 import { currentTributeCheckout } from '../modules/tributeOffer';
 import {
-  appUrl, cancelAutoRenew, checkoutPreview, createCheckout, createDebtPayment, handleWebhook, offerState, resumeAutoRenew, startOffer, subscriptionSummary,
+  appUrl, cancelAutoRenew, checkoutPreview, createCheckout, createDebtPayment, handleWebhook, isGatewayCheckout, offerState, resumeAutoRenew, startOffer, subscriptionSummary,
 } from '../modules/billing';
 
 import { offerDoc, privacyDoc } from '../legal/docs';
 import { CloudPaymentsProvider, cpAmount, cpVerify, payPageSig, type CpKind } from '../payments/cloudpayments';
+import { relayVerified } from '../payments/cloudpaymentsGateway';
 import { chargeDateFor, coverage, fromDbDate, planRenewal } from '@thirty/domain';
 import { applyPromo } from '../modules/promos';
 import { escAdmin, notifyAdmins } from '../modules/adminBot';
@@ -78,7 +80,7 @@ export async function billingRoutes(app: FastifyInstance) {
     r.get<{ Querystring: { tariff: string; comeback?: string } }>('/api/checkout/preview', async (req) => jsonSafe(await checkoutPreview(req.user!.id, String(req.query.tariff ?? ''), req.query.comeback === '1')));
 
     r.post('/api/checkout', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
-      if (config.TRIBUTE_VERIFIED_ACCESS) throw forbidden('tribute_checkout', 'Новая подписка оформляется в Tribute');
+      if (config.TRIBUTE_VERIFIED_ACCESS && !config.CP_GATEWAY_CHECKOUT_ON) throw forbidden('tribute_checkout', 'Новая подписка оформляется в Tribute');
       const body = parse(z.object({ tariffId: z.enum(['m1', 'm3', 'm6']), idempotencyKey: z.string().min(8).max(64), comeback: z.boolean().optional() }), req.body);
       return createCheckout(req.user!.id, body.tariffId, body.idempotencyKey, body.comeback ?? false);
     });
@@ -178,6 +180,27 @@ export async function billingRoutes(app: FastifyInstance) {
     });
   });
 
+  app.register(async (r) => {
+    const rawTypes = ['application/json', 'application/x-www-form-urlencoded'];
+    for (const type of rawTypes) r.removeContentTypeParser(type);
+    r.addContentTypeParser(rawTypes, { parseAs: 'buffer', bodyLimit: 64 * 1024 }, (_req, body, done) => done(null, body));
+    r.post<{ Params: { kind: string }; Body: Buffer }>('/api/payments/cloudpayments-gateway/:kind', async (req, reply) => {
+      const kind = req.params.kind as CpKind;
+      if (!['check', 'pay', 'fail', 'recurrent', 'refund'].includes(kind)) throw notFound();
+      const type = (req.headers['content-type'] ?? '').split(';', 1)[0].trim().toLowerCase();
+      const path = `/api/payments/cloudpayments-gateway/${kind}`;
+      if (!Buffer.isBuffer(req.body) || !relayVerified(path, type, req.body, req.headers['x-cp-relay-time'], req.headers['x-cp-relay-hmac'])) return reply.status(401).send({ code: 13 });
+      const raw = req.body.toString('utf8');
+      const body: unknown = type === 'application/json' ? JSON.parse(raw) : qs.parse(raw, { depth: 5, arrayLimit: 100 });
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return reply.status(400).send({ code: 13 });
+      const data = body as Record<string, unknown>;
+      if (kind === 'check') return reply.send({ code: await cpCheck(data, true) });
+      const event = new CloudPaymentsProvider().parseNotification(kind, data, true, true);
+      await handleWebhook(event, `gateway:${kind}:${raw}`);
+      return reply.send({ code: 0 });
+    });
+  });
+
   /**
    * CloudPayments: уведомления Check / Pay / Fail / Recurrent / Refund. Ответ {"code":0}; на Check отказываем,
    * если сумма или заказ не совпадают. Тело — application/x-www-form-urlencoded (настройка по умолчанию), подпись Content-HMAC.
@@ -245,10 +268,12 @@ export async function billingRoutes(app: FastifyInstance) {
   });
 
   /** Страница оплаты CloudPayments: виджет с суммой и подпиской из нашей базы (не из ссылки) */
-  app.get<{ Params: { id: string }; Querystring: { e?: string; s?: string } }>('/pay/:id', async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { e?: string; s?: string; terminal?: string } }>('/pay/:id', async (req, reply) => {
     const exp = Number(req.query.e ?? 0);
+    const throughGateway = req.query.terminal === 'gateway';
     const page = (body: string) => reply.header('content-type', 'text/html; charset=utf-8').send(payPageHtml(body));
-    if (!req.query.s || req.query.s !== payPageSig(req.params.id, exp)) return page('<h2>Ссылка недействительна</h2><p>Вернись в приложение и нажми «Оплатить» ещё раз.</p>');
+    if (throughGateway && (!config.CP_GATEWAY_PUBLIC_ID || config.CP_GATEWAY_SHARED_SECRET.length < 32)) return reply.status(503).send('Оплата временно недоступна');
+    if (!req.query.s || req.query.s !== payPageSig(req.params.id, exp, throughGateway)) return page('<h2>Ссылка недействительна</h2><p>Вернись в приложение и нажми «Оплатить» ещё раз.</p>');
     const p = await prisma.payment.findUnique({ where: { id: req.params.id }, include: { subscription: { include: { tariff: true } } } });
     const tariff = p?.tariffId ? await prisma.tariff.findUnique({ where: { id: p.tariffId } }) : null;
     if (!p) return page('<h2>Платёж не найден</h2>');
@@ -273,7 +298,7 @@ export async function billingRoutes(app: FastifyInstance) {
     const months = tariff?.months ?? p.months ?? 1;
     const description = `Тариф "${months * 30}" (Оказание услуг доп.образования согл. патента N4205250008004)`;
     const params = {
-      publicId: config.CP_PUBLIC_ID,
+      publicId: throughGateway ? config.CP_GATEWAY_PUBLIC_ID : config.CP_PUBLIC_ID,
       description,
       amount: p.amount,
       currency: 'RUB',
@@ -352,15 +377,15 @@ h2{margin:8px 0 0;font-size:22px}.sum{font-size:34px;font-weight:700;margin:0;co
 }
 
 /** Check: разрешаем оплату только своего заказа, на ту же сумму, пока он не оплачен и цена ещё действует */
-async function cpCheck(body: Record<string, unknown>): Promise<number> {
+async function cpCheck(body: Record<string, unknown>, throughGateway = false): Promise<number> {
   const id = String(body.InvoiceId ?? '');
   if (!id) return Number(body.SubscriptionId ? 0 : 10);
   const p = await prisma.payment.findUnique({ where: { id } });
-  if (!p) return 10;
+  if (!p || isGatewayCheckout(p) !== throughGateway) return 10;
   if (String(body.AccountId ?? '') !== p.userId.toString()) return 11;
   if (body.Currency !== 'RUB' || cpAmount(body.Amount) !== p.amount) return 12;
   if (p.status === 'paid') return 13;
-  if (p.priceVariant === 'promo' && p.kind === 'initial') {
+  if (!throughGateway && p.priceVariant === 'promo' && p.kind === 'initial') {
     const offer = await prisma.priceOffer.findFirst({ where: { userId: p.userId, consumedAt: null, expiresAt: { gt: new Date(clock.now().getTime() - 15 * 60_000) } } });
     if (!offer) return 13;
   }

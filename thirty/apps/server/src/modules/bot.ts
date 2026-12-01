@@ -3,7 +3,7 @@ import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
-import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
+import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { config } from '../config';
 import { setNotifier } from './notify';
 import { track } from './analytics';
@@ -525,7 +525,8 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
   const tributeCheckout = currentTributeCheckout();
   const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
   // Кнопка-ссылка ({ text, url }) — например, личное приглашение в чат; без адреса не показывается
-  const templateButtons = tpl.buttons as { text: string; screen?: string; url?: string; callback?: string }[];
+  const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
+    config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
   let tributeButtonAdded = false;
   const inlineButtons = appAccessOnly ? [openAppButton('Открыть приложение')]
     : tributeTariffs ? [{ text: 'ХОЧУ ОПЛАТИТЬ 🔥', url: tributeCheckout }] : templateButtons
