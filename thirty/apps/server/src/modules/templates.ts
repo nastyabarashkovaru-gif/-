@@ -39,7 +39,7 @@ export const PAYMENT_CONFIRMED_APP_TEXT = 'Оплата подтверждена
 export const TARIFFS_PICK_IMAGE = '{public_url}/img/tariffs-compare-h.jpg';
 export const HOW_TO_JOIN_BUTTONS = [{ text: JOIN_CLUB_BUTTON_TEXT, callback: 'choose_tariff' }, { text: 'ОТЗЫВЫ', url: 'https://t.me/+L6ES0lLCupFjYjk6' }, { text: 'Поддержка', url: '{support_url}' }];
 /** Выбор тарифа прямо в боте (12.11): кнопки ведут сразу на оплату */
-export const TARIFFS_PICK_TEXT = "😍👇🏼 <b>Выбери свой тариф</b>\n\n1 месяц: <s>{r1} ₽</s> → <b>{p1} ₽</b>\n(1 цель)\n\n🔥 3 месяца: <s>{r3} ₽</s> → <b>{p3} ₽</b>\n(3 цели)\n\n6 месяцев: <s>{r6} ₽</s> → <b>{p6} ₽</b>\n(безлимит целей)\n\n<i>(‼️ Доступ к коммьюнити, приложению и полезным материалам придет сразу после оплаты)</i>\n\n<i>Нажимая на тариф, ты принимаешь <a href=\"{offer_url}\">оферту</a> и даёшь согласие на <a href=\"{privacy_url}\">обработку персональных данных</a>.</i>";
+export const TARIFFS_PICK_TEXT = "😍👇🏼 <b>Выбери свой тариф</b>\n\n1 месяц: <s>{r1} ₽</s> → <b>{p1} ₽</b>\n(1 цель)\n\n🔥 3 месяца: <s>{r3} ₽</s> → <b>{p3} ₽</b>\n(3 цели)\n\n6 месяцев: <s>{r6} ₽</s> → <b>{p6} ₽</b>\n(безлимит целей)\n\n<i>(‼️ Доступ к коммьюнити, приложению и полезным материалам придет сразу после оплаты. Подписку можно отключить в любой момент в личном кабинете).</i>";
 export const TARIFFS_PICK_BUTTONS = [
   { text: '😍 1 месяц', url: '{pay_m1}' },
   { text: '😍🔥 3 месяца — ХИТ', url: '{pay_m3}' },

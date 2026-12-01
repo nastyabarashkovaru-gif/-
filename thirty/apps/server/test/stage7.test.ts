@@ -622,6 +622,9 @@ describe('оплата из бота (12.11)', () => {
 
   it('«ХОЧУ ОПЛАТИТЬ ВХОД» → «Выбери свой тариф» с ценами → кнопка тарифа сразу открывает оплату', async () => {
     clock.set('2026-11-12T09:00:00Z');
+    await prisma.setting.delete({ where: { key: 'maintenance.tariffsPickCancellationNoticeV1' } });
+    await prisma.botMessageTemplate.update({ where: { key: 'tariffs_pick' }, data: { text: 'Нажимая на тариф, ты принимаешь оферту.' } });
+    await seedTemplates();
     await start(1990);
     const app = await getApp();
     const cb = (data: string) => app.inject({ method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret }, payload: { callback_query: { id: 'q1', from: { id: 1990 }, message: { chat: { id: 1990 } }, data } } });
@@ -635,7 +638,9 @@ describe('оплата из бота (12.11)', () => {
     // картинка со сравнением тарифов и цели под каждым тарифом
     expect(pick.method).toBe('sendPhoto');
     expect(String(pick.body.photo)).toMatch(/\/img\/tariffs-compare-h\.jpg$/);
-    expect(String(pick.body.caption)).toContain('Доступ к коммьюнити, приложению и полезным материалам придет сразу после оплаты');
+    expect(pick.body.parse_mode).toBe('HTML');
+    expect(String(pick.body.caption)).toContain('<i>(‼️ Доступ к коммьюнити, приложению и полезным материалам придет сразу после оплаты. Подписку можно отключить в любой момент в личном кабинете).</i>');
+    expect(String(pick.body.caption)).not.toContain('оферту');
     expect(String(pick.body.caption)).toContain('(безлимит целей)');
     pick.body.text = pick.body.caption;
     expect(String(pick.body.text).replace(/[\u00a0\u202f]/g, ' ')).toContain('<s>8 970 ₽</s> → <b>2 990 ₽</b>');
