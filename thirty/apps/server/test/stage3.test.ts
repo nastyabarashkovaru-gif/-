@@ -240,13 +240,18 @@ describe('оплата и права доступа', () => {
     expect(mockCalls).toContainEqual(expect.objectContaining({ method: 'setActive', arg: false, ref: expect.objectContaining({ providerSubscriptionId: 'old-sub' }) }));
   });
 
-  it('критерий №11: самостоятельная отмена без поддержки, доступ до конца периода', async () => {
+  it.each([
+    { description: 'со свободным ответом', reason: 'Не успеваю выделять время на регулярные отчёты и созвоны. Хочу вернуться к челленджу, когда закончится мой текущий проект на работе.' },
+    { description: 'без ответа', reason: undefined },
+  ])('критерий №11: отмена $description, доступ до конца периода', async ({ reason }) => {
     const co = await buy(U, 'm1');
     await webhook(paidEvent(co.paymentId, 999, U));
     clock.set('2026-11-10T08:00:00Z');
     for (const step of [1, 2, 3]) expect((await api('POST', '/api/subscription/cancel-step', U, { step })).status).toBe(200);
-    const res = await api('POST', '/api/subscription/cancel', U, { reason: 'нет времени' });
+    if (reason) expect((await api('POST', '/api/subscription/cancel-feedback', U, { reason: `  ${reason}  ` })).body).toEqual({ ok: true });
+    const res = await api('POST', '/api/subscription/cancel', U, reason ? { reason } : {});
     expect(res.body).toMatchObject({ canceled: true, paidUntil: '2026-12-01' });
+    expect(await prisma.subscription.findFirstOrThrow()).toMatchObject({ cancelReason: reason ?? null });
     expect(mockCalls).toContainEqual(expect.objectContaining({ method: 'setActive', arg: false }));
     const s = await api('GET', '/api/subscription', U);
     expect(s.body.subscription).toMatchObject({ status: 'canceled_at_period_end', autoRenew: false, nextCharge: null });
@@ -255,7 +260,8 @@ describe('оплата и права доступа', () => {
     await refreshSubscriptionStatuses();
     expect((await prisma.subscription.findFirstOrThrow()).status).toBe('expired');
     const events = await prisma.analyticsEvent.findMany({ where: { eventName: { in: ['cancel_started', 'cancel_step_view', 'cancel_completed'] } } });
-    expect(events.length).toBe(5);
+    expect(events.length).toBe(reason ? 6 : 5);
+    if (reason) expect(events).toContainEqual(expect.objectContaining({ eventName: 'cancel_step_view', metadata: { step: 'feedback', reason } }));
   });
 
   it('возврат отзывает доступ и выключает автопродление', async () => {
