@@ -227,6 +227,17 @@ export async function seedTemplates() {
     await prisma.botMessageTemplate.update({ where: { key: 'tariffs_pick' }, data: { text: TARIFFS_PICK_TEXT } }).catch(() => undefined);
     await prisma.setting.create({ data: { key: v33, value: { at: new Date().toISOString() } } });
   }
+  const tariffsCancellationNotice = 'maintenance.tariffsPickCancellationNoticeV1';
+  if (!(await prisma.setting.findUnique({ where: { key: tariffsCancellationNotice } }))) {
+    await prisma.$transaction([
+      prisma.botMessageTemplate.update({ where: { key: 'tariffs_pick' }, data: { text: TARIFFS_PICK_TEXT } }),
+      prisma.setting.upsert({
+        where: { key: tariffsCancellationNotice },
+        create: { key: tariffsCancellationNotice, value: { at: new Date().toISOString() } },
+        update: {},
+      }),
+    ]);
+  }
   // Разово (12.11): новый текст «как вступить» — 33р/день (999р/мес)
   const v34 = 'maintenance.howToJoinV3';
   if (!(await prisma.setting.findUnique({ where: { key: v34 } }))) {
