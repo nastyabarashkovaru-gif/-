@@ -7,6 +7,7 @@ import { setAdminBotTransport } from '../src/modules/adminBot';
 import { config } from '../src/config';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
 import { MockProvider, signMock } from '../src/payments/mock';
+import { dashboard } from '../src/modules/adminAnalytics';
 import { homeFunnel, homeMembers, homeMoney, homeRetention, resolveRange } from '../src/modules/adminHome';
 import { setSetting } from '../src/settings';
 
@@ -26,6 +27,39 @@ const pay = (userId: number, data: { kind: 'initial' | 'renewal'; status: 'paid'
   });
 
 describe('главный экран админки', () => {
+  it('разделяет действующие и отключённые подписки по тарифам, включая завершённые отмены', async () => {
+    clock.set('2026-12-10T09:00:00Z');
+    const canceledAt = ts('2026-11-30');
+    const subscriptions = [
+      { tariffId: 'm1', status: 'active' },
+      { tariffId: 'm3', status: 'prestart' },
+      { tariffId: 'm6', status: 'past_due' },
+      { tariffId: 'm1', status: 'canceled_at_period_end', autoRenew: false, canceledAt },
+      { tariffId: 'm6', status: 'expired', autoRenew: false, canceledAt, cancelReason: 'provider' },
+      { tariffId: 'm1', status: 'canceled_at_period_end', autoRenew: false, canceledAt, cancelReason: 'gift' },
+      { tariffId: 'm1', status: 'canceled_at_period_end', autoRenew: false, canceledAt, cancelReason: 'legacy' },
+      { tariffId: 'm3', status: 'expired', autoRenew: false, canceledAt, cancelReason: 'upgraded' },
+      { tariffId: 'm1', status: 'expired' },
+      { tariffId: 'm1', status: 'canceled_at_period_end', autoRenew: false, canceledAt, test: true },
+    ] as const;
+    await prisma.user.createMany({ data: subscriptions.map((_, i) => ({ id: BigInt(i + 1), firstName: 'Участница' })) });
+    await prisma.subscription.createMany({
+      data: subscriptions.map((subscription, i) => ({
+        userId: BigInt(i + 1),
+        renewalPrice: 999,
+        paidFromFlow: ts('2026-11-01'),
+        paidThroughFlow: ts('2026-12-01'),
+        ...subscription,
+      })),
+    });
+
+    expect(await dashboard({ from: ts('2026-12-01'), to: ts('2026-12-11') })).toMatchObject({
+      activeSubscriptions: { total: 2, byTariff: { m1: 1, m3: 1, m6: 0 } },
+      disabledSubscriptions: { total: 2, byTariff: { m1: 1, m6: 1 } },
+      pastDue: 1,
+    });
+  });
+
   it('воронка бот → оплата по уникальным людям, деньги без тестовых и возвратов, удержание только по наступившим срокам', async () => {
     clock.set('2026-10-21T09:00:00Z');
     for (let i = 1; i <= 10; i++) await prisma.user.create({ data: { id: BigInt(i), firstName: `U${i}` } });

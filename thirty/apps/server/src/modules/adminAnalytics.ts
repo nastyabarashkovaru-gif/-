@@ -2,6 +2,9 @@ import { MAIN_FUNNEL, funnelRates, localDate, addDays } from '@thirty/domain';
 import { Prisma } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma } from '../db';
+import { LIVE_STATUSES } from './billing';
+import { GIFT_REASON } from './grant';
+import { LEGACY_REASON } from './legacy';
 
 export interface Range {
   from: Date;
@@ -120,7 +123,20 @@ const distinctUsers = async (event: string, from: Date, to: Date) =>
 export async function dashboard(r: Range) {
   const now = clock.now();
   const day = 24 * 3600_000;
-  const live = await prisma.subscription.findMany({ where: { status: { in: ['prestart', 'active', 'past_due', 'canceled_at_period_end'] }, test: false }, include: { tariff: true } });
+  const live = await prisma.subscription.findMany({ where: { status: { in: [...LIVE_STATUSES] }, test: false }, include: { tariff: true } });
+  const active = live.filter((s) => s.autoRenew && (s.status === 'active' || s.status === 'prestart'));
+  const disabled = await prisma.subscription.groupBy({
+    by: ['tariffId'],
+    where: {
+      test: false,
+      autoRenew: false,
+      AND: [
+        { OR: [{ canceledAt: { not: null } }, { status: 'canceled_at_period_end' }, { cancelReason: 'tribute_expired' }] },
+        { OR: [{ cancelReason: null }, { cancelReason: { notIn: [GIFT_REASON, LEGACY_REASON, 'upgraded'] } }] },
+      ],
+    },
+    _count: { _all: true },
+  });
   const mrr = Math.round(live.filter((s) => s.autoRenew).reduce((a, s) => a + s.renewalPrice / s.tariff.months, 0));
   const paid = await prisma.payment.aggregate({ where: { status: { in: ['paid', 'refunded'] }, test: false, paidAt: { gte: r.from, lt: r.to } }, _sum: { amount: true }, _count: true });
   const refunds = await prisma.payment.aggregate({ where: { status: 'refunded', test: false, refundedAt: { gte: r.from, lt: r.to } }, _sum: { amount: true }, _count: true });
@@ -136,6 +152,14 @@ export async function dashboard(r: Range) {
     mau: await distinctUsers('app_open', new Date(now.getTime() - 30 * day), now),
     liveSubscriptions: live.length,
     subscriptionsByTariff: Object.fromEntries(['m1', 'm3', 'm6'].map((t) => [t, live.filter((s) => s.tariffId === t).length])),
+    activeSubscriptions: {
+      total: active.length,
+      byTariff: Object.fromEntries(['m1', 'm3', 'm6'].map((t) => [t, active.filter((s) => s.tariffId === t).length])),
+    },
+    disabledSubscriptions: {
+      total: disabled.reduce((sum, s) => sum + s._count._all, 0),
+      byTariff: Object.fromEntries(disabled.map((s) => [s.tariffId, s._count._all])),
+    },
     pastDue: live.filter((s) => s.status === 'past_due').length,
     canceledAtPeriodEnd: live.filter((s) => s.status === 'canceled_at_period_end').length,
     mrr,

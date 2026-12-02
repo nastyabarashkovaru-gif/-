@@ -2,7 +2,12 @@ import { useState } from 'react';
 import { api, rub } from '../api';
 import { DateRange, View, defaultRange, useLoad } from '../ui';
 
-const K = ({ v, t }: { v: React.ReactNode; t: string }) => <div className="kpi"><b>{v}</b><span>{t}</span></div>;
+const K = ({ v, t, detail }: { v: React.ReactNode; t: string; detail?: string }) => (
+  <div className="kpi"><b>{v}</b><span>{t}{detail && <><br />{detail}</>}</span></div>
+);
+
+const byTariff = (counts: Record<string, number>) =>
+  `1 мес. ${counts.m1 ?? 0} · 3 мес. ${counts.m3 ?? 0} · 6 мес. ${counts.m6 ?? 0}`;
 
 /** A01 */
 export function Dashboard() {
@@ -20,8 +25,9 @@ export function Dashboard() {
           <h2>Деньги</h2>
           <div className="kpis">
             <K v={rub(d.mrr)} t="MRR (нормализованный)" /><K v={rub(d.revenue)} t={`Выручка за период (${d.payments} платежей)`} /><K v={rub(d.refunds.amount)} t={`Возвраты (${d.refunds.count})`} />
-            <K v={d.liveSubscriptions} t={`Живые подписки: 1м ${d.subscriptionsByTariff.m1} · 3м ${d.subscriptionsByTariff.m3} · 6м ${d.subscriptionsByTariff.m6}`} />
-            <K v={`${d.renewals.success} / ${d.renewals.failed}`} t="Продления: успешные / неуспешные" /><K v={d.pastDue} t="Долг по продлению" /><K v={d.churn} t="Отмены автопродления" /><K v={d.needsRefund} t="Ждут возврата (повторная оплата)" />
+            <K v={d.activeSubscriptions.total} t="Действующие подписки" detail={byTariff(d.activeSubscriptions.byTariff)} />
+            <K v={d.disabledSubscriptions.total} t="Подписки с выключенным автопродлением" detail={`${byTariff(d.disabledSubscriptions.byTariff)} · за всё время`} />
+            <K v={`${d.renewals.success} / ${d.renewals.failed}`} t="Продления: успешные / неуспешные" /><K v={d.pastDue} t="Долг по продлению" /><K v={d.churn} t="Отмены автопродления за период" /><K v={d.needsRefund} t="Ждут возврата (повторная оплата)" />
           </div>
           <h2>Дисциплина и сообщество</h2>
           <div className="kpis">
