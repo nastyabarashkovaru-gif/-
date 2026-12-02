@@ -426,6 +426,10 @@ describe('финал, отзывы, карточки', () => {
     // итоговая анкета — только с последнего дня, ответ по каждой цели
     expect((await api('POST', '/api/membership/final', 20, { goals: [{ goalId, achieved: true }] })).status).toBe(403);
     clock.set('2026-11-30T12:00:00Z');
+    expect((await api('POST', '/api/feedback', 20, {
+      month: 'Занималась регулярно', helped: ['Поддержка напарника'], hindered: ['Нехватка времени'],
+      benefit: 'Поддержка', change: 'Больше времени на созвонах', needHelp: 'Нет',
+    })).status).toBe(200);
     expect((await api('POST', '/api/membership/final', 20, { goals: [{ goalId, achieved: true }] })).status).toBe(200);
     expect((await api('POST', '/api/membership/final', 20, { goals: [{ goalId, achieved: true }] })).status).toBe(403);
   });

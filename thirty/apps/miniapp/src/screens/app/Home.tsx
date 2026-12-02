@@ -8,7 +8,7 @@ import { canShareStory, downloadImage, shareLink, shareStory } from '../../lib/t
 import { catTitle } from '../reg/Registration';
 import { ReportForm } from './Report';
 import { BuddyRoulette } from './Buddy';
-import { FeedbackPopup, TrackersPopup } from './Journey';
+import { feedbackPath, FeedbackPopup, TrackersPopup } from './Journey';
 import { WeekResultPopup } from './WeekResult';
 import { useMe } from '../../state';
 import { haptic, openExternal } from '../../lib/telegram';
@@ -42,7 +42,7 @@ interface HomeData {
   serverNow?: string;
   canAddGoal?: boolean;
   taskCorrectionFrom?: string | null;
-  prompts?: { feedback: boolean; feedbackPopup: boolean; feedbackDone: boolean; finale: boolean; finaleDone: boolean; trackers: boolean; trackersClarify?: boolean; weekResult?: number | null };
+  prompts?: { feedback: boolean; feedbackMembershipId?: string | null; feedbackPopup: boolean; feedbackDone: boolean; finale: boolean; finaleDone: boolean; trackers: boolean; trackersClarify?: boolean; weekResult?: number | null };
 }
 
 /** Плашка «какой по счёту месяц дисциплины» — всегда наверху главной */
@@ -97,7 +97,8 @@ export function Home() {
     }
   };
   useEffect(() => { void api<UpgradeOffer>('/api/upgrade').then(setUpgrade).catch(() => undefined); }, []);
-  const [feedbackOpen, closeFeedback] = useOncePerDay(data ? `feedback.${data.membership.id}` : null, Boolean(p?.feedbackPopup));
+  const feedbackMembershipId = p?.feedbackMembershipId ?? (p?.feedback ? data?.membership.id : undefined);
+  const [feedbackOpen, closeFeedback] = useOncePerDay(feedbackMembershipId ? `feedback.${feedbackMembershipId}` : null, Boolean(p?.feedbackPopup));
   // Окно трекеров не накладывается на окно обратной связи
   // Итоги недели (14.11): показываем один раз — сервер отмечает окно просмотренным; в этот заход окно трекеров не накладываем
   const [week, setWeek] = useState<number | null>(null);
@@ -112,7 +113,7 @@ export function Home() {
 
   if (loading && !data) return <Screen id="S19" nav><Loading /></Screen>;
   if (error || !data) return <Screen id="S19" nav><ErrorState error={error} retry={reload} /></Screen>;
-  if (data.state === 'registration') return <RegistrationHome />;
+  if (data.state === 'registration') return <RegistrationHome feedbackMembershipId={feedbackMembershipId} />;
   if (data.state === 'no_membership') return <Navigate to="/tariffs" replace />;
   const { flow, stats } = data;
   const before = data.state === 'waiting';
@@ -185,13 +186,7 @@ export function Home() {
       {!before && data.state === 'active' && !flow.paused && !data.freeze?.scheduled && !p?.finale && me?.membership?.canChangeStart && (
         <button className="link-accent" style={{ alignSelf: 'center' }} onClick={() => setStartSheet(true)}>🔄 Начать заново или изменить дату старта</button>
       )}
-      {p?.feedback && (
-        <button className="home-cta-card feedback-cta" onClick={() => nav('/feedback')}>
-          <span className="em">🥹</span>
-          <span className="grow"><b style={{ display: 'block', fontSize: 16 }}>Как прошли твои 30 дней?</b><span className="muted" style={{ fontSize: 14 }}>Поделись обратной связью — это 2 минуты</span></span>
-          <ChevronRight size={20} color="var(--accent)" />
-        </button>
-      )}
+      {feedbackMembershipId && <FeedbackCard membershipId={feedbackMembershipId} />}
       {p?.trackersClarify && (
         <button className="home-cta-card trackers-cta" onClick={() => nav('/trackers')}>
           <span className="em">🔄</span>
@@ -206,7 +201,7 @@ export function Home() {
           <ChevronRight size={20} color="var(--accent)" />
         </button>
       )}
-      <FeedbackPopup open={feedbackOpen} onClose={closeFeedback} />
+      {feedbackMembershipId && <FeedbackPopup open={feedbackOpen} onClose={closeFeedback} membershipId={feedbackMembershipId} />}
       <TrackersPopup open={trackersOpen} onClose={closeTrackers} />
       <WeekResultPopup week={week} onClose={() => setWeek(null)} />
       {!before && !data.comparison.firstMonth && data.comparison.delta > 0 && (
@@ -605,8 +600,19 @@ export function StorySheet({ open, onClose }: { open: boolean; onClose: () => vo
   );
 }
 
+function FeedbackCard({ membershipId }: { membershipId: string }) {
+  const nav = useNavigate();
+  return (
+    <button className="home-cta-card feedback-cta" onClick={() => nav(feedbackPath(membershipId))}>
+      <span className="em">🥹</span>
+      <span className="grow"><b style={{ display: 'block', fontSize: 16 }}>Как прошли твои 30 дней?</b><span className="muted" style={{ fontSize: 14 }}>Поделись обратной связью — это 2 минуты</span></span>
+      <ChevronRight size={20} color="var(--accent)" />
+    </button>
+  );
+}
+
 /** Анкета ещё не заполнена: после оплаты человек сразу в приложении, участие начинается после анкеты (решение владельца 03.11) */
-function RegistrationHome() {
+function RegistrationHome({ feedbackMembershipId }: { feedbackMembershipId?: string }) {
   const nav = useNavigate();
   return (
     <Screen id="S19" nav>
@@ -615,6 +621,7 @@ function RegistrationHome() {
         <h1 className="h2" style={{ fontSize: 24 }}>Добро пожаловать в клуб! 💜</h1>
         <p className="sub" style={{ fontSize: 15 }}>Остался один шаг до старта твоего челленджа.</p>
       </div>
+      {feedbackMembershipId && <FeedbackCard membershipId={feedbackMembershipId} />}
       <div className="hero-card">
         <div className="hero-title">Заполни свою анкету, чтобы начать участие в челлендже ✨</div>
         <div style={{ opacity: 0.92 }}>Поставь цели, распиши ежедневные действия, выбери дату старта и найди бадди — это займёт 5–7 минут.</div>

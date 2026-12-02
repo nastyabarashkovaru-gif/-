@@ -6,7 +6,8 @@ import { config } from '../config';
 import { prisma } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../http';
 import { getSetting } from '../settings';
-import { currentMembership, memberWindow, planningMembership } from './flows';
+import { currentMembership, flowToday, memberWindow, planningMembership } from './flows';
+import { observerIds } from './observers';
 import { goalStats, memberStats } from './rating';
 import { serializeGoal } from './goals';
 import { notify } from './notify';
@@ -51,20 +52,45 @@ async function nextMembership(userId: bigint, current: { id: string }) {
 
 // ───────────── Подсказки на главной ─────────────
 
-/** Что показать на главной: окно обратной связи (предпоследний и последний день), итоги, окно трекеров */
+function feedbackWindow(m: MembershipWithFlow) {
+  const { today, end, paused } = memberWindow(m);
+  return m.startsOn
+    ? { today, opensOn: addDays(end, -1), paused }
+    : { today: flowToday(m.flow), opensOn: addDays(fromDbDate(m.flow.endsOn), -1), paused: false };
+}
+
+function feedbackIsOpen(m: MembershipWithFlow) {
+  const { today, opensOn, paused } = feedbackWindow(m);
+  return !paused && today >= opensOn;
+}
+
+/** Последняя анкета, которую участница может заполнить, даже если уже открыла следующий поток. */
+async function pendingFeedback(userId: bigint, current: MembershipWithFlow, currentDone: boolean) {
+  if ((await observerIds()).has(String(userId))) return null;
+  if (!currentDone && ['active', 'finished'].includes(current.status) && feedbackIsOpen(current)) return current;
+  const previous = await prisma.flowMembership.findMany({
+    where: { userId, id: { not: current.id }, status: { in: ['active', 'finished'] }, feedback: { is: null } },
+    include: { flow: true },
+    orderBy: { flow: { startsOn: 'desc' } },
+  });
+  return previous.find(feedbackIsOpen) ?? null;
+}
+
+/** Что показать на главной: обратная связь с 29-го дня до отправки, итоги, окно трекеров */
 export async function homePrompts(userId: bigint, m: MembershipWithFlow) {
   const { endsOn, today, day } = flowDays(m);
   const running = ['active', 'finished'].includes(m.status);
   const feedbackDone = Boolean(await prisma.flowFeedback.findUnique({ where: { membershipId: m.id } }));
-  const feedback = running && !feedbackDone && today >= addDays(endsOn, -1) && today <= endsOn;
+  const pending = await pendingFeedback(userId, m, feedbackDone);
+  const feedbackWindowNow = pending && feedbackWindow(pending);
   const finale = running && today >= endsOn;
   const trackers = m.status === 'active' && day >= TRACKER_FIRST_DAY && (await trackerPromptDue(userId));
-  // Окно «Уже завтра заканчиваются…» — только в предпоследний день; в последний остаётся карточка на главной
-  const feedbackPopup = feedback && today === addDays(endsOn, -1);
+  // В личный 29-й день показываем окно, затем оставляем карточку до отправки анкеты.
+  const feedbackPopup = Boolean(feedbackWindowNow && feedbackWindowNow.today === feedbackWindowNow.opensOn);
   const lastReview = await prisma.trackerReview.findFirst({ where: { userId, status: { not: 'replaced' } }, orderBy: { createdAt: 'desc' } });
   const trackersClarify = lastReview?.status === 'needs_info';
   const weekResult = await (await import('./weekResult')).pendingWeekResult(userId, m);
-  return { feedback, feedbackPopup, feedbackDone, finale, finaleDone: Boolean(m.finalSubmittedAt), trackers, trackersClarify, weekResult };
+  return { feedback: Boolean(pending), feedbackMembershipId: pending?.id ?? null, feedbackPopup, feedbackDone, finale, finaleDone: Boolean(m.finalSubmittedAt), trackers, trackersClarify, weekResult };
 }
 
 // ───────────── 2. Обратная связь на предпоследний день ─────────────
@@ -85,15 +111,28 @@ export const feedbackInput = z.object({
 }).refine((v) => v.helped.length || v.helpedOther, { message: 'Выбери, что помогало, или напиши свой вариант', path: ['helped'] })
   .refine((v) => v.hindered.length || v.hinderedOther, { message: 'Выбери, что мешало, или напиши свой вариант', path: ['hindered'] });
 
-export async function submitFeedback(userId: bigint, input: z.infer<typeof feedbackInput>) {
-  const m = await currentMembership(userId);
+export async function submitFeedback(userId: bigint, input: z.infer<typeof feedbackInput>, membershipId?: string) {
+  const m = membershipId
+    ? await prisma.flowMembership.findFirst({ where: { id: membershipId, userId }, include: { flow: true } })
+    : await currentMembership(userId);
   if (!m || !['active', 'finished'].includes(m.status)) throw forbidden('not_member');
-  const { endsOn, today } = flowDays(m);
-  if (today < addDays(endsOn, -1)) throw forbidden('feedback_not_open', 'Форма откроется на предпоследний день потока');
-  if (await prisma.flowFeedback.findUnique({ where: { membershipId: m.id } })) throw conflict('feedback_done', 'Ты уже поделилась обратной связью — спасибо!');
-  await prisma.flowFeedback.create({ data: { ...input, helpedOther: input.helpedOther || null, hinderedOther: input.hinderedOther || null, membershipId: m.id, userId, flowId: m.flowId, createdAt: clock.now() } });
+  if (!feedbackIsOpen(m)) throw forbidden('feedback_not_open', 'Форма откроется на предпоследний день челленджа');
+  const created = await prisma.flowFeedback.createMany({
+    data: { ...input, helpedOther: input.helpedOther || null, hinderedOther: input.hinderedOther || null, membershipId: m.id, userId, flowId: m.flowId, createdAt: clock.now() },
+    skipDuplicates: true,
+  });
+  if (!created.count) throw conflict('feedback_done', 'Ты уже поделилась обратной связью — спасибо!');
   await track({ userId, eventName: 'feedback_submitted', flowId: m.flowId, dedupeKey: `feedback_submitted:${m.id}` });
   return { ok: true };
+}
+
+export async function needsFinaleFeedback(m: MembershipWithFlow) {
+  if (m.finalSubmittedAt || !feedbackIsOpen(m) || (await observerIds()).has(String(m.userId))) return false;
+  return !(await prisma.flowFeedback.findUnique({ where: { membershipId: m.id }, select: { membershipId: true } }));
+}
+
+export async function requireFinaleFeedback(m: MembershipWithFlow) {
+  if (await needsFinaleFeedback(m)) throw forbidden('feedback_required', 'Перед отправкой итогов заполни обратную связь о челлендже');
 }
 
 // ───────────── 3. Итоги потока ─────────────
@@ -143,6 +182,7 @@ export async function finaleData(userId: bigint) {
     goals: views,
     result: m.finalResult,
     submitted: Boolean(m.finalSubmittedAt),
+    feedbackRequired: await needsFinaleFeedback(m),
     expectation: m.expectation,
     next: await nextStep(userId, m),
   };
@@ -159,6 +199,7 @@ export async function saveFinale(userId: bigint, input: z.infer<typeof finaleInp
   if (!m || !['active', 'finished'].includes(m.status)) throw forbidden('not_member');
   const { endsOn, today } = flowDays(m);
   if (today < endsOn) throw forbidden('finale_not_open', 'Итоги откроются в последний день потока');
+  await requireFinaleFeedback(m);
   const goals = await prisma.goal.findMany({ where: { membershipId: m.id }, select: { id: true } });
   const ids = new Set(goals.map((g) => g.id));
   if (input.outcomes.length !== goals.length || input.outcomes.some((o) => !ids.has(o.goalId))) throw badRequest('all_goals_required', 'Оцени каждую цель');

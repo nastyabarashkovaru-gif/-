@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { CalendarCheck, CircleCheck, Clock, Download, Flame, Gift, ImagePlus, MessageCircle, RefreshCw, Share2, Sparkles, Target, Trophy, X } from 'lucide-react';
 import { api, uploadImage } from '../../lib/api';
 import { track } from '../../lib/analytics';
@@ -13,8 +13,14 @@ import { SUBTITLE, perDay, periodText } from '../onboarding/Tariffs';
 const HELPED = ['Поддержка напарника', 'Общение в клубе', 'Мотивация и собственное желание'];
 const HINDERED = ['Отсутствие напарника', 'Общение в клубе', 'Нехватка времени', 'Не рассчитала силы и время', 'Сложно было вернуться после пропуска'];
 
+export function feedbackPath(membershipId: string, fromFinale = false) {
+  const query = new URLSearchParams({ membershipId });
+  if (fromFinale) query.set('from', 'finale');
+  return `/feedback?${query}`;
+}
+
 /** Всплывающее окно «Уже завтра заканчиваются наши 30 дней» */
-export function FeedbackPopup({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function FeedbackPopup({ open, onClose, membershipId }: { open: boolean; onClose: () => void; membershipId: string }) {
   const nav = useNavigate();
   return (
     <Popup open={open} onClose={onClose}>
@@ -23,7 +29,7 @@ export function FeedbackPopup({ open, onClose }: { open: boolean; onClose: () =>
       <p className="muted center" style={{ margin: 0, lineHeight: 1.45 }}>Мне даже немного грустно, что наш челлендж подходит к концу!</p>
       <p className="muted center" style={{ margin: 0, lineHeight: 1.45 }}>Чтобы следующий месяц стал ещё лучше, расскажи, пожалуйста, как прошли твои 30 дней.</p>
       <p className="muted center" style={{ margin: 0, lineHeight: 1.45 }}>Твои ответы помогут нам сделать клуб полезнее 💜</p>
-      <Cta onClick={() => { onClose(); nav('/feedback'); }}>Поделиться обратной связью</Cta>
+      <Cta onClick={() => { onClose(); nav(feedbackPath(membershipId)); }}>Поделиться обратной связью</Cta>
     </Popup>
   );
 }
@@ -64,6 +70,10 @@ function Q({ n, title, hint, children }: { n: number; title: string; hint?: stri
 /** Форма обратной связи: шесть вопросов; после отправки — спасибо */
 export function FeedbackScreen() {
   const nav = useNavigate();
+  const [query] = useSearchParams();
+  const membershipId = query.get('membershipId');
+  const fromFinale = query.get('from') === 'finale';
+  const back = fromFinale ? '/finale' : '/';
   const [month, setMonth] = useState('');
   const [helped, setHelped] = useState<string[]>([]);
   const [helpedOther, setHelpedOther] = useState('');
@@ -78,9 +88,11 @@ export function FeedbackScreen() {
   const valid = filled(month) && (helped.length > 0 || filled(helpedOther)) && (hindered.length > 0 || filled(hinderedOther)) && filled(benefit) && filled(change) && filled(needHelp);
 
   const submit = async () => {
+    if (!valid || busy) return;
     setBusy(true);
     try {
-      await api('/api/feedback', { body: { month, helped, helpedOther, hindered, hinderedOther, benefit, change, needHelp } });
+      const path = membershipId ? `/api/feedback?${new URLSearchParams({ membershipId })}` : '/api/feedback';
+      await api(path, { body: { month, helped, helpedOther, hindered, hinderedOther, benefit, change, needHelp } });
       haptic('success');
       setDone(true);
     } catch (e) {
@@ -98,14 +110,14 @@ export function FeedbackScreen() {
           <h1 className="hero" style={{ fontSize: 26 }}>Спасибо! Твоя обратная связь поможет нам стать лучше 💜</h1>
         </div>
         <div className="spacer" />
-        <Cta onClick={() => nav('/')}>На главную</Cta>
+        <Cta onClick={() => nav(back)}>{fromFinale ? 'Перейти к итогам' : 'На главную'}</Cta>
       </Screen>
     );
   }
   const area = (v: string, set: (s: string) => void, ph = 'Твой ответ') => <textarea className="textarea" rows={3} placeholder={ph} value={v} maxLength={3000} onChange={(e) => set(e.target.value)} />;
   return (
     <Screen id="FEEDBACK">
-      <Header title="Как прошли твои 30 дней?" sub="Шесть вопросов — это займёт пару минут" back="/" />
+      <Header title="Как прошли твои 30 дней?" sub="Шесть вопросов — это займёт пару минут" back={back} />
       <Q n={1} title="Как прошёл ваш месяц в клубе?" hint="Расскажите, как продвигалась Ваша привычка, что получилось и что не получилось.">{area(month, setMonth)}</Q>
       <Q n={2} title="Что больше всего помогало Вам двигаться к цели?"><Choice options={HELPED} value={helped} onChange={setHelped} other={helpedOther} onOther={setHelpedOther} /></Q>
       <Q n={3} title="Что больше всего мешало Вам двигаться к цели?"><Choice options={HINDERED} value={hindered} onChange={setHindered} other={hinderedOther} onOther={setHinderedOther} /></Q>
@@ -121,11 +133,13 @@ export function FeedbackScreen() {
 
 interface FinaleGoal { id: string; title: string; category: string; pointA: string | null; pointB: string | null; numeric: boolean; unit: string; current: number | null; progress: number | null; planPercent: number; outcome: 'full' | 'partial' | 'none' | null }
 interface Finale {
+  membershipId: string;
   flow: { title: string; days: number };
   stats: { reportDays: number; successfulDays: number; percent: number | null; longestStreak: number; goalsTotal: number; goalsAchieved: number | null; rank: { place: number; of: number } | null };
   goals: FinaleGoal[];
   result: string | null;
   submitted: boolean;
+  feedbackRequired: boolean;
   next: { kind: 'goals' | 'debt' | 'comeback' };
 }
 
@@ -175,6 +189,14 @@ export function FinaleScreen() {
   if (loading && !data) return <Screen id="FINALE"><Loading /></Screen>;
   if (notOpen(error)) return <NotYet />;
   if (error || !data) return <Screen id="FINALE"><Header title="Итоги" back="/" /><ErrorState error={error} retry={reload} /></Screen>;
+  if (data.feedbackRequired) {
+    return (
+      <Screen id="FINALE">
+        <Header title="Итоги челленджа" sub="Чтобы отправить итоги, сначала расскажи, как прошли твои 30 дней." back="/" />
+        <Cta onClick={() => nav(feedbackPath(data.membershipId, true))}>Заполнить обратную связь</Cta>
+      </Screen>
+    );
+  }
   const s = data.stats;
 
   if (step === 1) {
