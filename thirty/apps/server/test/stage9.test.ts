@@ -10,6 +10,7 @@ import { renderResultCardPng } from '../src/modules/cards';
 /** ТЗ 27.10: ожидания, обратная связь на предпоследний день, итоги, возврат по прежней цене, отзыв за трекеры, карточка */
 const NOV = '2026-11-01';
 const U = 900;
+const feedbackAnswers = { month: 'Хорошо', helped: ['Поддержка напарника'], hindered: [], hinderedOther: 'Болела', benefit: 'Окружение', change: 'Больше созвонов', needHelp: 'Нет' };
 let sent: { method: string; body: Record<string, any> }[] = [];
 let admin: { method: string; body: Record<string, any> }[] = [];
 
@@ -53,7 +54,7 @@ describe('обратная связь на предпоследний день',
     await member();
     await day(28);
     expect((await api('GET', '/api/home', U)).body.prompts.feedback).toBe(false);
-    const body = { month: 'Хорошо', helped: ['Поддержка напарника'], hindered: [], hinderedOther: 'Болела', benefit: 'Окружение', change: 'Больше созвонов', needHelp: 'Нет' };
+    const body = feedbackAnswers;
     expect((await api('POST', '/api/feedback', U, body)).body.code).toBe('feedback_not_open');
     await day(29);
     expect((await api('GET', '/api/home', U)).body.prompts.feedback).toBe(true);
@@ -63,6 +64,24 @@ describe('обратная связь на предпоследний день',
     expect((await api('GET', '/api/home', U)).body.prompts.feedback).toBe(false);
     const fb = await prisma.flowFeedback.findFirstOrThrow();
     expect(fb).toMatchObject({ month: 'Хорошо', helped: ['Поддержка напарника'], hinderedOther: 'Болела' });
+  });
+
+  it('показывает пропущенную анкету после начала следующего челленджа и сохраняет её за прошлый', async () => {
+    await member();
+    const previous = await prisma.flowMembership.findFirstOrThrow({ where: { userId: BigInt(U) } });
+    const next = await grantMembership(U, '2026-12-01', 'm1');
+    await prisma.flowMembership.update({ where: { id: next.id }, data: { startsOn: new Date('2026-12-01'), status: 'registered' } });
+    clock.set('2026-12-05T09:00:00Z');
+    await refreshFlowStatuses();
+
+    const home = await api('GET', '/api/home', U);
+    expect(home.body.membership.id).toBe(next.id);
+    expect(home.body.prompts).toMatchObject({ feedback: true, feedbackPopup: false, feedbackMembershipId: previous.id });
+    const feedbackUrl = `/api/feedback?membershipId=${previous.id}`;
+    expect((await api('POST', feedbackUrl, U + 1, feedbackAnswers)).status).toBe(403);
+    expect((await api('POST', feedbackUrl, U, feedbackAnswers)).status).toBe(200);
+    expect(await prisma.flowFeedback.findFirstOrThrow()).toMatchObject({ membershipId: previous.id, flowId: previous.flowId });
+    expect((await api('GET', '/api/home', U)).body.prompts.feedback).toBe(false);
   });
 });
 
@@ -74,10 +93,16 @@ describe('итоги потока и «Поставить новую цель»'
     await day(30);
     const f = await api('GET', '/api/finale', U);
     expect(f.status).toBe(200);
+    expect(f.body.feedbackRequired).toBe(true);
     expect(f.body.stats).toMatchObject({ reportDays: 0, goalsTotal: 1 });
     expect(f.body.goals[0]).toMatchObject({ id: goalId, pointA: '60 кг', pointB: '57 кг' });
     expect((await api('POST', '/api/finale', U, { outcomes: [], result: 'Минус 2 кг' })).status).toBe(400);
-    const s = await api('POST', '/api/finale', U, { outcomes: [{ goalId, outcome: 'partial' }], result: 'Минус 2 кг' });
+    const result = { outcomes: [{ goalId, outcome: 'partial' }], result: 'Минус 2 кг' };
+    expect((await api('POST', '/api/finale', U, result)).body.code).toBe('feedback_required');
+    expect((await api('POST', '/api/membership/final', U, { goals: [{ goalId, achieved: false }] })).body.code).toBe('feedback_required');
+    expect((await api('POST', '/api/feedback', U, feedbackAnswers)).status).toBe(200);
+    expect((await api('GET', '/api/finale', U)).body.feedbackRequired).toBe(false);
+    const s = await api('POST', '/api/finale', U, result);
     expect(s.body.next.kind).toBe('comeback');
     expect(await prisma.goal.findUniqueOrThrow({ where: { id: goalId } })).toMatchObject({ finalOutcome: 'partial', finalAchieved: false });
     const card = await api('POST', '/api/finale/card', U, { result: 'Минус 2 кг', showRank: true });
@@ -128,6 +153,7 @@ describe('итоги потока и «Поставить новую цель»'
     const goalId = await member();
     await grantMembership(U, '2026-12-01', 'm1');
     await day(30);
+    expect((await api('POST', '/api/feedback', U, feedbackAnswers)).status).toBe(200);
     const s = await api('POST', '/api/finale', U, { outcomes: [{ goalId, outcome: 'full' }], result: 'Минус 3 кг' });
     expect(s.body.next).toMatchObject({ kind: 'goals' }); // дату старта следующего челленджа участница выберет сама
     expect((await api('PUT', '/api/membership/expectation', U, { expectation: 'Продолжить' })).status).toBe(200);

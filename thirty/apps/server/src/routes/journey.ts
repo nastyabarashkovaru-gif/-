@@ -21,7 +21,10 @@ export async function journeyRoutes(app: FastifyInstance) {
   app.register(async (r) => {
     r.addHook('preHandler', requireUser);
     r.put('/api/membership/expectation', async (req) => setExpectation(req.user!.id, parse(expectationInput, req.body)));
-    r.post('/api/feedback', async (req) => submitFeedback(req.user!.id, parse(feedbackInput, req.body)));
+    r.post('/api/feedback', async (req) => {
+      const { membershipId } = parse(z.object({ membershipId: z.string().uuid().optional() }), req.query);
+      return submitFeedback(req.user!.id, parse(feedbackInput, req.body), membershipId);
+    });
     r.get('/api/finale', async (req) => jsonSafe(await finaleData(req.user!.id)));
     r.post('/api/finale', async (req) => saveFinale(req.user!.id, parse(finaleInput, req.body)));
     r.post('/api/finale/card', async (req) => {

@@ -7,6 +7,7 @@ import { signedMediaUrl } from '../lib/storage';
 import { flowToday, memberWindow } from './flows';
 import { memberStats } from './rating';
 import { track } from './analytics';
+import { requireFinaleFeedback } from './journey';
 
 export const FINAL_WINDOW_DAYS = 3;
 
@@ -28,6 +29,7 @@ export async function submitFinal(userId: bigint, membershipId: string, input: z
   const today = w.today;
   const endsOn = w.end;
   if (today < endsOn || today > addDays(endsOn, FINAL_WINDOW_DAYS)) throw forbidden('final_closed', `Итоговая анкета доступна с последнего дня потока в течение ${FINAL_WINDOW_DAYS} дней`);
+  await requireFinaleFeedback(m);
   const ids = new Set(m.goals.map((g) => g.id));
   if (input.goals.length !== m.goals.length || input.goals.some((g) => !ids.has(g.goalId))) throw badRequest('all_goals_required', 'Ответьте по каждой цели');
   if (input.after?.mediaIds.length) {
