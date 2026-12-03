@@ -218,14 +218,14 @@ export const HOLIDAY_BROADCAST_TEMPLATES = HOLIDAY_BROADCASTS.flatMap((message, 
     : '<b>Сейчас эта среда стоит всего {p1} ₽ в месяц.</b> И поверь, она того стоит.\n\n👇🏼 <b>Жми кнопку ниже и заходи к нам!</b>';
   const publicTemplate = {
     day, key, title: `${day} · ${title}`, text: `${text}\n\n${closing}\n\n${invite}`,
-    imageUrl: `{public_url}/img/holiday-broadcasts/${day}.jpg`,
+    imageUrl: `{public_url}/img/holiday-broadcasts/${day}.jpg?v=2`,
     buttons: [{ text: button, callback: 'choose_tariff' }], isMarketing: true,
   };
   if (!greeting) return [publicTemplate];
   return [publicTemplate, {
     day, key: key + '_greeting', title: `${day} · поздравление участникам`,
     text: `${greeting}\n\n${closing}\n\n👇🏼 <b>Жми кнопку и заходи в наше сообщество!</b>`,
-    imageUrl: `{public_url}/img/holiday-broadcasts/${day}-greeting.jpg`,
+    imageUrl: `{public_url}/img/holiday-broadcasts/${day}-greeting.jpg?v=2`,
     buttons: [{ text: 'Открыть сообщество 💜', screen: 'club' }], isMarketing: false,
   }];
 });
