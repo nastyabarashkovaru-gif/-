@@ -57,7 +57,7 @@ export function Bot({ canPreview }: { canPreview: boolean }) {
       <h1>Сообщения бота</h1>
       {canPreview && <section className="card">
         <h2>Предпросмотр в Telegram</h2>
-        <p className="muted">Сообщения придут только в бот на аккаунт @barashkova_a.</p>
+        <p className="muted">Сообщения придут только в бот на аккаунт @bar_barash.</p>
         <label className="f">Период<select value={period} disabled={previewBusy} onChange={(e) => setPeriod(e.target.value)}>
           <option value="december">1–14 декабря</option>
           <option value="new_year">15–31 декабря</option>
