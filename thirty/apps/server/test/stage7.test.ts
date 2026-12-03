@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { api, clock, getApp, grantMembership, prisma, resetDb } from './helpers';
 import { setTelegramTransport, webhookSecret } from '../src/lib/telegram';
 import { seedTemplates } from '../src/modules/bot';
+import { TOGETHER_LINE } from '../src/modules/templates';
 import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
@@ -98,9 +99,19 @@ it('показывает декабрьские сообщения и перек
     payload: { callback_query: { id: 'new-year-join', from: { id: 342 }, data, message: { chat: { id: 342 } } } },
   });
   expect((await tap('how_to_join')).statusCode).toBe(200);
-  expect(calls.at(-1)?.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'Что внутри?', callback_data: 'holiday_inside' });
+  const newYearJoin = calls.at(-1)!;
+  expect(newYearJoin.body.caption).toContain('Ого, смело!');
+  expect(newYearJoin.body.reply_markup.inline_keyboard).toEqual([
+    [{ text: 'Хочу вступить! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) }],
+    [{ text: 'Отзывы', url: expect.stringMatching(/^https:\/\/t\.me\/\+/) }],
+    [{ text: 'Поддержка', url: expect.stringMatching(/^https:\/\/t\.me\//) }],
+  ]);
+  expect((await tap(newYearJoin.body.reply_markup.inline_keyboard[0][0].callback_data)).statusCode).toBe(200);
+  expect(sent().at(-1)).toMatch(/выбери свой тариф/i);
+  clock.set('2026-12-14T21:00:01Z');
   expect((await tap('holiday_inside')).statusCode).toBe(200);
-  expect(calls.at(-1)?.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ОПЛАТИТЬ😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
+  expect(sent().at(-1)).toMatch(/выбери свой тариф/i);
+  expect(sent().some((text) => text.includes('у тебя будет доступ к коммьюнити'))).toBe(false);
   clock.set('2026-12-31T20:59:00Z');
   await start(343);
   expect(calls.at(-1)?.body.caption).toContain('Вход закроется СЕГОДНЯ');
@@ -108,6 +119,7 @@ it('показывает декабрьские сообщения и перек
   await start(344);
   const januaryWelcome = calls.findLast((c) => c.body.chat_id === 344 && String(c.body.caption ?? c.body.text).includes('СТАРТУЕМ УЖЕ'))!;
   expect(januaryWelcome.body.caption ?? januaryWelcome.body.text).toContain('СТАРТУЕМ УЖЕ 11 ЯНВАРЯ');
+  expect(calls.find((c) => c.body.chat_id === 344 && c.method === 'sendPhoto')?.body.photo).toMatch(/holiday-january\.jpg$/);
   clock.set('2027-01-08T10:00:00Z');
   expect((await api('GET', '/api/checkout/preview?tariff=m1', 344)).body).toMatchObject({
     startsOn: '2027-01-11', tariff: { price: 999 }, flows: [{ startsOn: '2027-01-01' }],
@@ -116,6 +128,20 @@ it('показывает декабрьские сообщения и перек
   await start(345);
   expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
   expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 14 ЯНВАРЯ');
+});
+
+it('обновляет старую фразу в сохранённых шаблонах и отключает сообщение «Что внутри?»', async () => {
+  await prisma.setting.delete({ where: { key: 'maintenance.holidayJoinRevisionV1' } });
+  await prisma.botMessageTemplate.createMany({ data: [
+    { key: 'holiday_inside', title: 'Что внутри?', text: 'Прежнее сообщение', enabled: true },
+    { key: 'saved_copy', title: 'Сохранённый шаблон', text: 'Начало\n\n<b>А самое главное — тебе не придётся проходить этот путь одной.</b>\n\nКонец' },
+    { key: 'other_copy', title: 'Другой шаблон', text: 'Тебе не придется проходить этот путь одной' },
+  ] });
+  await seedTemplates();
+  const templates = await prisma.botMessageTemplate.findMany({ where: { key: { in: ['holiday_inside', 'saved_copy', 'other_copy'] } } });
+  expect(templates.find((t) => t.key === 'holiday_inside')?.enabled).toBe(false);
+  expect(templates.find((t) => t.key === 'saved_copy')?.text).toBe(`Начало\n\n<b>${TOGETHER_LINE}</b>\n\nКонец`);
+  expect(templates.find((t) => t.key === 'other_copy')?.text).toBe(TOGETHER_LINE);
 });
 
 it('праздничная рассылка соблюдает своё время, исключает покупателей из продаж и не дублирует', async () => {
@@ -205,7 +231,9 @@ it('владелица может отправить себе выбранный
     payload: { period: 'new_year', group },
   });
   calls = [];
-  expect((await preview('personal')).json()).toEqual({ sent: 15, skipped: 0, failed: 0 });
+  expect((await preview('personal')).json()).toEqual({ sent: 14, skipped: 0, failed: 0 });
+  expect(sent().some((text) => text.includes(TOGETHER_LINE))).toBe(true);
+  expect(sent().some((text) => text.includes('у тебя будет доступ к коммьюнити'))).toBe(false);
   expect(sent().some((text) => text.includes('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'))).toBe(true);
   expect(sent().some((text) => text.includes('ТВОЯ СКИДКА СКОРО СГОРИТ'))).toBe(true);
   expect((await preview('broadcasts')).json()).toEqual({ sent: 17, skipped: 0, failed: 0 });

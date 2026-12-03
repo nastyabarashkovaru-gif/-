@@ -36,7 +36,7 @@ export async function sendCampaignPreview(period: CampaignPeriod, group: 'person
     : group === 'broadcasts'
     ? HOLIDAY_BROADCASTS.flatMap((message) => [holidayKey(message.day), ...(message.greeting ? [holidayKey(message.day) + '_greeting'] : [])].map((key) => ({ key, at: previewTime(message.day) })))
     : [
-      'welcome', 'how_to_join', ...(period === 'new_year' ? ['holiday_inside'] : []), 'tariffs_pick', 'pay_retry', ...PERSONAL,
+      'welcome', 'how_to_join', 'tariffs_pick', 'pay_retry', ...PERSONAL,
       ...(period === 'december' || period === 'standard' ? CALENDAR : []),
     ].map((key) => ({ key, at: previewTime(key === 'chain_11' ? addDays(date, 1) : key === 'chain_15' ? addDays(date, 2) : date) }));
   const counts = { sent: 0, skipped: 0, failed: 0 };

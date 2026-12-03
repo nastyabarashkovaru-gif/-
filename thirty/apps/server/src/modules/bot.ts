@@ -4,7 +4,7 @@ import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
-import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
+import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
 import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
@@ -497,6 +497,24 @@ export async function seedTemplates() {
     await prisma.botMessageTemplate.updateMany({ where: { key: { in: ['abandoned_purchase', 'nudge_not_reached_tariffs', 'nudge_tariffs_no_select', 'nudge_selected_no_payment', 'offer_ending_60', 'offer_ending_15', 'offer_expired'] } }, data: { enabled: false } });
     await prisma.setting.create({ data: { key: marker, value: { at: new Date().toISOString() } } });
   }
+
+  // Обновляем и те тексты, которые уже сохранены в админке.
+  const holidayJoinRevision = 'maintenance.holidayJoinRevisionV1';
+  if (!(await prisma.setting.findUnique({ where: { key: holidayJoinRevision } }))) {
+    await prisma.$transaction(async (tx) => {
+      await tx.botMessageTemplate.updateMany({ where: { key: 'holiday_inside' }, data: { enabled: false, approved: false } });
+      const templates = await tx.botMessageTemplate.findMany({
+        where: { text: { contains: 'проходить этот путь одной', mode: 'insensitive' } },
+        select: { key: true, text: true },
+      });
+      const oldLine = /(?:А самое главное\s*[—–-]\s*)?тебе не прид[её]тся проходить этот путь одной[.!]?/gi;
+      for (const { key, text } of templates) {
+        const updatedText = text.replace(oldLine, TOGETHER_LINE);
+        if (updatedText !== text) await tx.botMessageTemplate.update({ where: { key }, data: { text: updatedText } });
+      }
+      await tx.setting.upsert({ where: { key: holidayJoinRevision }, create: { key: holidayJoinRevision, value: true }, update: {} });
+    });
+  }
 }
 
 const MARKETING_DAILY_CAP = 2;
@@ -576,8 +594,9 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const tributeCheckout = currentTributeCheckout();
     const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
     // Кнопка-ссылка ({ text, url }) — например, личное приглашение в чат; без адреса не показывается
+    const newYearJoin = key === 'how_to_join' && period === 'new_year';
     const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
-      key === 'how_to_join' && period === 'new_year' ? [{ text: 'Что внутри?', callback: 'holiday_inside' }]
+      newYearJoin ? NEW_YEAR_JOIN_BUTTONS
         : config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
     let tributeButtonAdded = false;
     const inlineButtons = appAccessOnly ? [openAppButton('Открыть приложение')]
@@ -585,7 +604,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       .map((b) => {
         const joinsClub = b.callback === 'choose_tariff' || (b.screen === 'tariffs' && tpl.isMarketing);
         if (key === 'how_to_join' && (joinsClub || b.screen === 'tariffs')) {
-          return { text: JOIN_CLUB_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
+          return { text: newYearJoin ? b.text : JOIN_CLUB_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
         }
         const paymentLink = b.url && (
           /^\{pay_(?:m1|m3|m6|again|tribute)\}$/.test(b.url) ||
@@ -780,7 +799,8 @@ export async function handleUpdate(update: TgUpdate) {
       return;
     }
     // «ХОЧУ ОПЛАТИТЬ ВХОД»: выбор тарифа прямо в боте (12.11)
-    if (q.data === 'choose_tariff' || q.data?.startsWith('choose_tariff:')) {
+    // Кнопка «Что внутри?» в уже отправленных сообщениях тоже открывает тарифы.
+    if (q.data === 'holiday_inside' || q.data === 'choose_tariff' || q.data?.startsWith('choose_tariff:')) {
       const { sendTariffPicker } = await import('./botPay');
       // кнопка из дожимного сообщения — клик в статистику этого сообщения
       const short = q.data.split(':')[1];
@@ -799,15 +819,6 @@ export async function handleUpdate(update: TgUpdate) {
       if (w && !w.clickedAt) await prisma.botMessageLog.update({ where: { id: w.id }, data: { clickedAt: clock.now() } });
       if (w) await track({ userId, eventName: 'bot_button_click', metadata: { template: 'welcome', logId: w.id, key: 'cb:how_to_join' } });
       await sendTemplate(userId, 'how_to_join', {}, `how_to_join:${userId}:${clock.now().getTime()}`);
-    }
-    if (q.data === 'holiday_inside') {
-      const userId = BigInt(q.from.id);
-      const { getSetting } = await import('../settings');
-      if (campaignPeriod(localDate(clock.now(), await getSetting('flow.timezone'))) === 'new_year') {
-        await sendTemplate(userId, 'holiday_inside', {}, `holiday_inside:${userId}:${clock.now().getTime()}`);
-      } else {
-        await (await import('./botPay')).sendTariffPicker(userId);
-      }
     }
     return;
   }
