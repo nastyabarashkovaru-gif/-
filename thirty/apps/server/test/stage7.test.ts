@@ -94,9 +94,9 @@ it('показывает декабрьские сообщения и перек
   expect(calls.at(-1)?.body.photo).toMatch(/holiday-new-year\.jpg$/);
   expect(calls.at(-1)?.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
   expect(calls.at(-1)?.body.caption).toContain('Вход закроется ЧЕРЕЗ 16 ДНЕЙ');
-  const tap = (data: string) => app.inject({
+  const tap = (data: string, userId = 342) => app.inject({
     method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
-    payload: { callback_query: { id: 'new-year-join', from: { id: 342 }, data, message: { chat: { id: 342 } } } },
+    payload: { callback_query: { id: 'campaign-join', from: { id: userId }, data, message: { chat: { id: userId } } } },
   });
   expect((await tap('how_to_join')).statusCode).toBe(200);
   const newYearJoin = calls.at(-1)!;
@@ -120,6 +120,13 @@ it('показывает декабрьские сообщения и перек
   const januaryWelcome = calls.findLast((c) => c.body.chat_id === 344 && String(c.body.caption ?? c.body.text).includes('СТАРТУЕМ УЖЕ'))!;
   expect(januaryWelcome.body.caption ?? januaryWelcome.body.text).toContain('СТАРТУЕМ УЖЕ 11 ЯНВАРЯ');
   expect(calls.find((c) => c.body.chat_id === 344 && c.method === 'sendPhoto')?.body.photo).toMatch(/holiday-january\.jpg$/);
+  expect((await tap('how_to_join', 344)).statusCode).toBe(200);
+  const januaryJoin = calls.at(-1)!;
+  expect(januaryJoin.body.photo).toMatch(/holiday-planner\.jpg$/);
+  expect(januaryJoin.body.caption).toContain('дай себе слово, что ты:');
+  expect(januaryJoin.body.caption).toContain('<b>маленькие ежедневные действия к своей цели</b>');
+  expect(januaryJoin.body.caption).toContain('<b>ВХОД СЕЙЧАС - ВСЕГО 33р/день (999р/мес)</b>');
+  expect(januaryJoin.body.reply_markup.inline_keyboard[0][0].callback_data).toMatch(/^choose_tariff:/);
   clock.set('2027-01-08T10:00:00Z');
   expect((await api('GET', '/api/checkout/preview?tariff=m1', 344)).body).toMatchObject({
     startsOn: '2027-01-11', tariff: { price: 999 }, flows: [{ startsOn: '2027-01-01' }],
