@@ -137,7 +137,7 @@ function Shell({ me, can, logout }: { me: MeAdmin; can: (p: string) => boolean; 
           <Route path="/chats" element={<Chats />} />
           <Route path="/meetings" element={<Meetings expert={me.role === 'expert'} />} />
           <Route path="/reviews" element={<Reviews />} />
-          <Route path="/bot" element={<Bot />} />
+          <Route path="/bot" element={<Bot canPreview={me.role === 'owner'} />} />
           <Route path="/promos" element={<Promos />} />
           <Route path="/journey" element={<Journey />} />
           <Route path="/upsells" element={<Upsells />} />

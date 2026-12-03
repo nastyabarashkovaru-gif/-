@@ -11,6 +11,7 @@ import { FINAL_WINDOW_DAYS } from '../modules/finale';
 import { runFlowChains, runMeetingChains, runPostPurchaseChains, runPrePurchaseChains } from './chains';
 import { deliverPaymentAccess } from '../modules/paymentAccess';
 import { maintainVerifiedTribute, reconcileTributeSubscribers } from '../modules/tributeBilling';
+import { runHolidayBroadcasts } from './holidayBroadcasts';
 
 const LOCK_ID = 30_300_030;
 
@@ -30,6 +31,7 @@ export const TASKS: Task[] = [
   { name: 'finalize', everyMin: 30, run: finalizeFlows },
   { name: 'chats-cleanup', everyMin: 60, run: removeExpiredMembers },
   { name: 'chains-pre', everyMin: 1, run: () => runPrePurchaseChains() },
+  { name: 'holiday-broadcasts', everyMin: 1, run: runHolidayBroadcasts },
   { name: 'chains-post', everyMin: 30, run: () => runPostPurchaseChains() },
   { name: 'chains-flow', everyMin: 15, run: () => runFlowChains() },
   { name: 'chains-meetings', everyMin: 5, run: () => runMeetingChains() },

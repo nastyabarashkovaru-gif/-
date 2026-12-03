@@ -800,7 +800,7 @@ export async function adminRoutes(app: FastifyInstance) {
     r.patch<{ Params: { key: string } }>('/admin-api/bot/templates/:key', perm('bot'), async (req) => {
       const body = parse(
         z.object({
-          title: z.string().max(120), text: z.string().min(1).max(4000), buttons: z.array(z.union([z.object({ text: z.string().min(1).max(64), screen: z.string().regex(/^[a-z_]{1,24}$/) }), z.object({ text: z.string().min(1).max(64), url: z.string().regex(/^(https:\/\/|\{[a-z_]+\}$)/).max(300) }), z.object({ text: z.string().min(1).max(64), callback: z.enum(['how_to_join']) })])).max(3),
+          title: z.string().max(120), text: z.string().min(1).max(4000), buttons: z.array(z.union([z.object({ text: z.string().min(1).max(64), screen: z.string().regex(/^[a-z_]{1,24}$/) }), z.object({ text: z.string().min(1).max(64), url: z.string().regex(/^(https:\/\/|\{[a-z_]+\}$)/).max(300) }), z.object({ text: z.string().min(1).max(64), callback: z.enum(['how_to_join', 'choose_tariff', 'holiday_inside']) })])).max(3),
           enabled: z.boolean(), isMarketing: z.boolean(), delayMinutes: z.number().int().min(0).max(10080), capHours: z.number().int().min(0).max(720), priority: z.number().int().min(0).max(100), approved: z.boolean(), imageUrl: z.string().max(500).nullable(),
         }).partial(),
         req.body,
@@ -818,6 +818,17 @@ export async function adminRoutes(app: FastifyInstance) {
       return { result: await sendTemplate(BigInt(userId), req.params.key, await priceVars(), `test:${req.params.key}:${Date.now()}`) };
     });
     r.get('/admin-api/bot/logs', perm('bot'), async () => jsonSafe(await prisma.botMessageLog.findMany({ orderBy: { sentAt: 'desc' }, take: 300 })));
+    r.post('/admin-api/bot/campaign-preview', { ...perm('roles'), config: { rateLimit: { max: 4, timeWindow: '1 minute' } } }, async (req) => {
+      if (req.admin?.role !== 'owner') throw forbidden('forbidden');
+      const { period, group } = parse(z.object({
+        period: z.enum(['december', 'new_year', 'january', 'standard']),
+        group: z.enum(['personal', 'broadcasts']),
+      }), req.body);
+      const { sendCampaignPreview } = await import('../modules/campaignPreview');
+      const result = await sendCampaignPreview(period, group);
+      await audit(req, 'bot.campaign_preview', 'bot_template', null, { after: { period, group, ...result } });
+      return result;
+    });
 
     // ───────── A15 апселлы ─────────
     r.get('/admin-api/upsells', perm('upsells'), async () => jsonSafe({ items: await prisma.upsell.findMany({ orderBy: { sort: 'asc' } }), requests: await prisma.upsellRequest.findMany({ orderBy: { createdAt: 'desc' }, take: 200 }) }));

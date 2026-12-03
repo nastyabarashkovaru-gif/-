@@ -7,7 +7,7 @@ import { requireUser } from '../auth/telegram';
 import { clock } from '../clock';
 import { config, isProd } from '../config';
 import { prisma } from '../db';
-import { forbidden, jsonSafe, notFound } from '../http';
+import { badRequest, forbidden, jsonSafe, notFound } from '../http';
 import { parse } from '../lib/validate';
 import { paymentProvider } from '../payments';
 import { signMock } from '../payments/mock';
@@ -65,6 +65,7 @@ export async function billingRoutes(app: FastifyInstance) {
     });
 
     r.post('/api/promo/apply', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+      if (config.CP_HOSTED_CHECKOUT_ON) throw badRequest('promo_already_applied', 'Скидочная цена уже применяется при оплате.');
       const { code } = parse(z.object({ code: z.string().max(40) }), req.body);
       return applyPromo(req.user!.id, code);
     });

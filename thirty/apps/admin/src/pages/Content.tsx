@@ -34,12 +34,43 @@ export function Reviews() {
 }
 
 /** A14: шаблоны бота, выключатели, лимиты, статистика отправок/кликов/конверсий */
-export function Bot() {
+export function Bot({ canPreview }: { canPreview: boolean }) {
   const s = useLoad(() => api('/admin-api/bot/templates'));
   const [edit, setEdit] = useState<any>(null);
+  const [period, setPeriod] = useState('december');
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewResult, setPreviewResult] = useState('');
+  const sendPreview = async (group: 'personal' | 'broadcasts') => {
+    setPreviewBusy(true);
+    setPreviewResult('');
+    try {
+      const r = await api<{ sent: number; skipped: number; failed: number }>('/admin-api/bot/campaign-preview', { body: { period, group } });
+      setPreviewResult(`Отправлено: ${r.sent}. Пропущено: ${r.skipped}. Ошибок: ${r.failed}.`);
+    } catch (e) {
+      setPreviewResult((e as Error).message);
+    } finally {
+      setPreviewBusy(false);
+    }
+  };
   return (
     <>
       <h1>Сообщения бота</h1>
+      {canPreview && <section className="card">
+        <h2>Предпросмотр в Telegram</h2>
+        <p className="muted">Сообщения придут только в бот на аккаунт @barashkova_a.</p>
+        <label className="f">Период<select value={period} disabled={previewBusy} onChange={(e) => setPeriod(e.target.value)}>
+          <option value="december">1–14 декабря</option>
+          <option value="new_year">15–31 декабря</option>
+          <option value="january">1–11 января</option>
+          <option value="standard">Стандартный</option>
+        </select></label>
+        <div className="row">
+          <button className="btn" disabled={previewBusy} onClick={() => void sendPreview('personal')}>Отправить мне всю цепочку</button>
+          <button className="btn light" disabled={previewBusy} onClick={() => void sendPreview('broadcasts')}>Отправить мне рассылки по базе</button>
+        </div>
+        {previewBusy && <p role="status">Отправляем сообщения…</p>}
+        {previewResult && <p role="status">{previewResult}</p>}
+      </section>}
       <div className="card muted">Тексты — предложения на согласование. Рекламные цепочки (B02, B04–B09) выключены, пока вы их не утвердите и не включите. Рекламные сообщения уходят только пользователям с согласием и содержат отписку /stop.</div>
       <View s={s}>{(rows: any[]) => (
         <div className="card"><table><thead><tr><th>Шаблон</th><th>Вкл.</th><th>Утв.</th><th>Реклама</th><th>Задержка</th><th>Лимит</th><th>Отправлено</th><th>Ошибки</th><th>Клики</th><th>Конверсии</th><th /></tr></thead>

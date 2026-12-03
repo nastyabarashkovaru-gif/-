@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { localDate } from '@thirty/domain';
 import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
-import { decemberBotMessage } from './decemberCampaign';
+import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
+import { holidayFollowup, holidayOpening } from './holidayMessages';
+import { holidayPromoLine, HOLIDAY_BROADCASTS, holidayKey } from './holidayBroadcasts';
 import { config } from '../config';
 import { setNotifier } from './notify';
 import { track } from './analytics';
@@ -15,6 +18,21 @@ const LEGACY_TRIBUTE_CHECKOUT_URL = 'https://web.tribute.tg/s/1bGq';
 export async function seedTemplates() {
   for (const t of DEFAULT_TEMPLATES) {
     await prisma.botMessageTemplate.upsert({ where: { key: t.key }, create: { ...t, approved: false }, update: {} });
+  }
+  for (const message of HOLIDAY_BROADCASTS) {
+    const key = holidayKey(message.day);
+    const imageUrl = message.artwork ? `{public_url}/img/holiday-${message.artwork}.jpg` : null;
+    await prisma.botMessageTemplate.upsert({ where: { key }, update: {}, create: {
+      key, title: `${message.day} · ${message.title}`, text: message.text, imageUrl,
+      buttons: [{ text: message.button, callback: 'choose_tariff' }], enabled: true, isMarketing: true, approved: true, capHours: 0,
+    } });
+    if (message.greeting) {
+      const greetingKey = `${key}_greeting`;
+      await prisma.botMessageTemplate.upsert({ where: { key: greetingKey }, update: {}, create: {
+        key: greetingKey, title: `${message.day} · поздравление участникам`, text: message.greeting, imageUrl,
+        buttons: [], enabled: true, isMarketing: false, approved: true, capHours: 0,
+      } });
+    }
   }
   // Цепочка владельца: тексты утверждены
   for (const t of CHAIN_TEMPLATES) {
@@ -499,32 +517,34 @@ export function imageUrlOf(url: string | null | undefined) {
  */
 /** Перезапуск дожимной цепочки с нуля — только тем, кто не купил (тестовые оплаты покупкой не считаются) */
 export async function restartChain(userId: bigint) {
-  const { LIVE_STATUSES } = await import('./billing');
+  const { LIVE_STATUSES, startOffer } = await import('./billing');
   const [paid, live] = await Promise.all([
     prisma.payment.findFirst({ where: { userId, status: 'paid', kind: 'initial', test: false }, select: { id: true } }),
     prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] }, test: false }, select: { id: true } }),
   ]);
   if (paid || live) return false;
+  const now = clock.now();
   await prisma.$transaction([
     prisma.priceOffer.deleteMany({ where: { userId, kind: 'intro' } }),
-    prisma.user.update({ where: { id: userId }, data: { chainStartedAt: clock.now() } }),
+    prisma.user.update({ where: { id: userId }, data: { chainStartedAt: now } }),
   ]);
+  if (campaignPeriod(localDate(now, await (await import('../settings')).getSetting('flow.timezone'))) !== 'standard') await startOffer(userId, now);
   return true;
 }
 
-export async function sendTemplate(userId: bigint, key: string, vars: Record<string, string | number>, dedupeKey: string): Promise<'sent' | 'skipped' | 'failed'> {
+export async function sendTemplate(userId: bigint, key: string, vars: Record<string, string | number>, dedupeKey: string, previewAt?: Date): Promise<'sent' | 'skipped' | 'failed'> {
   const tpl = await prisma.botMessageTemplate.findUnique({ where: { key } });
   if (!tpl || !tpl.enabled) return 'skipped';
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user || user.deletedAt || user.botBlocked || !user.allowsWrite) return 'skipped';
-  if (tpl.isMarketing && !user.marketingOptIn) return 'skipped';
+  if (tpl.isMarketing && !user.marketingOptIn && !previewAt) return 'skipped';
   const now = clock.now();
-  if (tpl.capHours > 0) {
+  if (tpl.capHours > 0 && !previewAt) {
     const recent = await prisma.botMessageLog.findFirst({ where: { userId, templateKey: key, status: 'sent', sentAt: { gt: new Date(now.getTime() - tpl.capHours * 3600_000) } } });
     if (recent) return 'skipped';
   }
   // Цепочка до оплаты сама ограничивает частоту (расписание владельца) — общий суточный лимит к ней не применяется
-  if (tpl.isMarketing && !key.startsWith('chain_')) {
+  if (tpl.isMarketing && !key.startsWith('chain_') && !key.startsWith('holiday_') && !previewAt) {
     const marketingKeys = (await prisma.botMessageTemplate.findMany({ where: { isMarketing: true, key: { not: { startsWith: 'chain_' } } }, select: { key: true } })).map((t) => t.key);
     const sentToday = await prisma.botMessageLog.count({ where: { userId, templateKey: { in: marketingKeys }, status: 'sent', sentAt: { gt: new Date(now.getTime() - 24 * 3600_000) } } });
     if (sentToday >= MARKETING_DAILY_CAP) return 'skipped';
@@ -536,71 +556,91 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     if (isUniqueViolation(e)) return 'skipped';
     throw e;
   }
-  const short = id.replace(/-/g, '');
-  vars = { ...(await linkVars()), ...vars };
-  const tributeTariffs = config.BOT_TRIBUTE_ONLY && key === 'tariffs_pick';
-  const tributeCheckout = currentTributeCheckout();
-  const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
-  // Кнопка-ссылка ({ text, url }) — например, личное приглашение в чат; без адреса не показывается
-  const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
-    config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
-  let tributeButtonAdded = false;
-  const inlineButtons = appAccessOnly ? [openAppButton('Открыть приложение')]
-    : tributeTariffs ? [{ text: 'ХОЧУ ОПЛАТИТЬ 🔥', url: tributeCheckout }] : templateButtons
-    .map((b) => {
-      const joinsClub = b.callback === 'choose_tariff' || (b.screen === 'tariffs' && tpl.isMarketing);
-      if (key === 'how_to_join' && (joinsClub || b.screen === 'tariffs')) {
-        return { text: JOIN_CLUB_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
-      }
-      const paymentLink = b.url && (
-        /^\{pay_(?:m1|m3|m6|again|tribute)\}$/.test(b.url) ||
-        b.url === TRIBUTE_CHECKOUT_URL ||
-        b.url === tributeCheckout ||
-        b.url === LEGACY_TRIBUTE_CHECKOUT_URL ||
-        b.url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/new/`)
-      );
-      if (config.BOT_TRIBUTE_ONLY && (joinsClub || paymentLink)) {
-        if (tributeButtonAdded) return null;
-        tributeButtonAdded = true;
-        return { text: 'ОПЛАТИТЬ😍', url: tributeCheckout };
-      }
-      // «Выбрать тариф» из любого сообщения — с меткой сообщения, чтобы в аналитике было видно, откуда нажали (14.11)
-      if (b.callback === 'choose_tariff') return { text: b.text, callback_data: `choose_tariff:${short}` };
-      if (b.callback) return { text: b.text, callback_data: b.callback };
-      // Дожимные (14.11): «Хочу в сообщество», «Вступить…» и т. п. — не в приложение, а сообщение «Выбери свой тариф» в боте
-      if (b.url === undefined && b.screen === 'tariffs' && tpl.isMarketing) return { text: b.text, callback_data: `choose_tariff:${short}` };
-      if (b.url === undefined) return openAppButton(b.text, `m_${short}_${b.screen}`);
-      let url = (b.url === LEGACY_TRIBUTE_CHECKOUT_URL || b.url === TRIBUTE_CHECKOUT_URL) ? tributeCheckout :
-        b.url.replace(/\{(\w+)\}/g, (_m, k: string) => (vars[k] === undefined ? '' : String(vars[k])));
-      // Кнопки оплаты ведут на наш сервер — добавляем метку сообщения и кнопки для аналитики (человек ничего не замечает)
-      if (url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/`)) url += `${url.includes('?') ? '&' : '?'}m=${short}&k=${encodeURIComponent(`url:${b.url}`)}`;
-      return /^https?:\/\//.test(url) ? { text: b.text, url } : null;
-    })
-    .filter((button) => button !== null);
-  if (!appAccessOnly && key === 'payment_success' && typeof vars.chat_url === 'string' && vars.chat_url && !inlineButtons.some((button) => 'url' in button && button.url === vars.chat_url)) {
-    inlineButtons.push({ text: 'Зайти в чат 💬', url: vars.chat_url });
-  }
-  const buttons = inlineButtons.map((button) => [button]);
-  // Пустая переменная не оставляет лишних пустых строк
-  const tributeText = config.BOT_TRIBUTE_ONLY && key === 'pay_retry' ? 'Оплата не завершилась. Попробуй оплатить участие через Tribute 👇🏼' : '';
-  let campaign;
-  if (key === 'welcome' || key === 'how_to_join') {
-    const { getSetting } = await import('../settings');
-    const { localDate } = await import('@thirty/domain');
-    campaign = decemberBotMessage(key, localDate(now, await getSetting('flow.timezone')));
-  }
-  const text = render(appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || tpl.text, vars).replace(/\n{3,}/g, '\n\n').trim();
+  let photoPosted = false;
   try {
+    const short = id.replace(/-/g, '');
+    const { getSetting } = await import('../settings');
+    const { salesMessageVars } = await import('./promos');
+    const today = localDate(previewAt ?? now, await getSetting('flow.timezone'));
+    const period = campaignPeriod(today);
+    vars = { ...(await linkVars()), ...salesMessageVars(today, previewAt ?? now), ...vars };
+    const tributeTariffs = config.BOT_TRIBUTE_ONLY && key === 'tariffs_pick';
+    const tributeCheckout = currentTributeCheckout();
+    const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
+    // Кнопка-ссылка ({ text, url }) — например, личное приглашение в чат; без адреса не показывается
+    const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
+      key === 'how_to_join' && period === 'new_year' ? [{ text: 'Что внутри?', callback: 'holiday_inside' }]
+        : config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
+    let tributeButtonAdded = false;
+    const inlineButtons = appAccessOnly ? [openAppButton('Открыть приложение')]
+      : tributeTariffs ? [{ text: 'ХОЧУ ОПЛАТИТЬ 🔥', url: tributeCheckout }] : templateButtons
+      .map((b) => {
+        const joinsClub = b.callback === 'choose_tariff' || (b.screen === 'tariffs' && tpl.isMarketing);
+        if (key === 'how_to_join' && (joinsClub || b.screen === 'tariffs')) {
+          return { text: JOIN_CLUB_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
+        }
+        const paymentLink = b.url && (
+          /^\{pay_(?:m1|m3|m6|again|tribute)\}$/.test(b.url) ||
+          b.url === TRIBUTE_CHECKOUT_URL ||
+          b.url === tributeCheckout ||
+          b.url === LEGACY_TRIBUTE_CHECKOUT_URL ||
+          b.url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/new/`)
+        );
+        if (config.BOT_TRIBUTE_ONLY && (joinsClub || paymentLink)) {
+          if (tributeButtonAdded) return null;
+          tributeButtonAdded = true;
+          return { text: 'ОПЛАТИТЬ😍', url: tributeCheckout };
+        }
+        // «Выбрать тариф» из любого сообщения — с меткой сообщения, чтобы в аналитике было видно, откуда нажали (14.11)
+        if (b.callback === 'choose_tariff') return { text: b.text, callback_data: `choose_tariff:${short}` };
+        if (b.callback) return { text: b.text, callback_data: b.callback };
+        // Дожимные (14.11): «Хочу в сообщество», «Вступить…» и т. п. — не в приложение, а сообщение «Выбери свой тариф» в боте
+        if (b.url === undefined && b.screen === 'tariffs' && tpl.isMarketing) return { text: b.text, callback_data: `choose_tariff:${short}` };
+        if (b.url === undefined) return openAppButton(b.text, `m_${short}_${b.screen}`);
+        let url = (b.url === LEGACY_TRIBUTE_CHECKOUT_URL || b.url === TRIBUTE_CHECKOUT_URL) ? tributeCheckout :
+          b.url.replace(/\{(\w+)\}/g, (_m, k: string) => (vars[k] === undefined ? '' : String(vars[k])));
+        // Кнопки оплаты ведут на наш сервер — добавляем метку сообщения и кнопки для аналитики (человек ничего не замечает)
+        if (url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/`)) url += `${url.includes('?') ? '&' : '?'}m=${short}&k=${encodeURIComponent(`url:${b.url}`)}`;
+        return /^https?:\/\//.test(url) ? { text: b.text, url } : null;
+      })
+      .filter((button) => button !== null);
+    if (!appAccessOnly && key === 'payment_success' && typeof vars.chat_url === 'string' && vars.chat_url && !inlineButtons.some((button) => 'url' in button && button.url === vars.chat_url)) {
+      inlineButtons.push({ text: 'Зайти в чат 💬', url: vars.chat_url });
+    }
+    const buttons = inlineButtons.map((button) => [button]);
+    // Пустая переменная не оставляет лишних пустых строк
+    const tributeText = config.BOT_TRIBUTE_ONLY && key === 'pay_retry' ? 'Оплата не завершилась. Попробуй оплатить участие через Tribute 👇🏼' : '';
+    const campaign = decemberBotMessage(key, today) ?? holidayOpening[period]?.[key];
+    if (campaign && key === 'how_to_join') {
+      const { priceVars } = await import('../jobs/chains');
+      vars = { ...await priceVars(), ...vars };
+    }
+    const entryPrice = period === 'january'
+      ? '🔥 <b>ВХОД СЕЙЧАС - ВСЕГО 33р/день ({p1}р/мес)</b> 🤯😍'
+      : '🔥 <b>ВХОД СЕЙЧАС — ВСЕГО 33/день ({p1}₽ /мес)</b> 🤯 😍';
+    const holidayText = holidayFollowup(period, key);
+    const promoDay = HOLIDAY_BROADCASTS.find((message) => holidayKey(message.day) === key)?.day;
+    const rawText = (appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || holidayText || tpl.text)
+      .replace('{entry_price}', entryPrice)
+      .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
+    const text = render(rawText, vars).replace(/\n{3,}/g, '\n\n').trim();
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
     const image = imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null));
     if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
-      if (image) await tg('sendPhoto', { chat_id: Number(userId), photo: image });
+      if (image) {
+        await tg('sendPhoto', { chat_id: Number(userId), photo: image });
+        photoPosted = true;
+      }
       await tg('sendMessage', { chat_id: Number(userId), text, parse_mode: 'HTML', reply_markup: markup });
     }
     await prisma.botMessageLog.update({ where: { id }, data: { status: 'sent' } });
   } catch (e) {
     const err = e as TelegramError;
+    if (dedupeKey.startsWith('holiday:') && err.code === 429 && !photoPosted) {
+      await prisma.botMessageLog.delete({ where: { id } });
+      return 'failed';
+    }
     await prisma.botMessageLog.update({ where: { id }, data: { status: 'failed', error: err.message?.slice(0, 300) } });
     if (err.code === 403) await prisma.user.update({ where: { id: userId }, data: { botBlocked: true } });
     await track({ userId, eventName: 'bot_message_failed', metadata: { template: key, code: err.code } });
@@ -751,6 +791,15 @@ export async function handleUpdate(update: TgUpdate) {
       if (w) await track({ userId, eventName: 'bot_button_click', metadata: { template: 'welcome', logId: w.id, key: 'cb:how_to_join' } });
       await sendTemplate(userId, 'how_to_join', {}, `how_to_join:${userId}:${clock.now().getTime()}`);
     }
+    if (q.data === 'holiday_inside') {
+      const userId = BigInt(q.from.id);
+      const { getSetting } = await import('../settings');
+      if (campaignPeriod(localDate(clock.now(), await getSetting('flow.timezone'))) === 'new_year') {
+        await sendTemplate(userId, 'holiday_inside', {}, `holiday_inside:${userId}:${clock.now().getTime()}`);
+      } else {
+        await (await import('./botPay')).sendTariffPicker(userId);
+      }
+    }
     return;
   }
   // Группу перевели в супергруппу — Telegram присылает новый номер, запоминаем его (09.11)
@@ -841,19 +890,14 @@ export async function handleUpdate(update: TgUpdate) {
     const links = await linkVars();
     const markup = welcomeMarkup(tpl?.buttons, links, safe);
     // Старт в приветствии (07.11): свой ближайший старт и сколько дней до закрытия входа — на день нажатия /start
-    const { userMarketingStart, daysLeftText } = await import('./promos');
+    const { salesMessageVars } = await import('./promos');
     const { getSetting } = await import('../settings');
-    const { humanDate, localDate } = await import('@thirty/domain');
     const tz = await getSetting('flow.timezone');
-    const me = await prisma.user.findUnique({ where: { id: userId }, select: { createdAt: true, chainStartedAt: true } });
-    const arrived = localDate(me?.chainStartedAt ?? me?.createdAt ?? clock.now(), tz);
-    const today = localDate(clock.now(), tz);
-    const campaign = decemberBotMessage('welcome', today);
+    const now = clock.now();
+    const today = localDate(now, tz);
+    const campaign = decemberBotMessage('welcome', today) ?? holidayOpening[campaignPeriod(today)]?.welcome;
     const image = imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl);
-    let myStart = userMarketingStart(arrived);
-    if (myStart < today) myStart = userMarketingStart(today);
-    const left = Math.round((Date.parse(`${myStart}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
-    const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { start_date: humanDate(myStart).toUpperCase(), days_left: daysLeftText(left), rules_url: links.rules_url }, true);
+    const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
     if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image });

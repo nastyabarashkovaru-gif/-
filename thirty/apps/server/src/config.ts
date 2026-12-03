@@ -26,6 +26,7 @@ const schema = z.object({
   ADMIN_ORIGIN: z.string().default(''),
   PAYMENT_PROVIDER: z.enum(['cloudpayments', 'mock']).default('mock'),
   BOT_TRIBUTE_ONLY: bool,
+  HOLIDAY_BROADCASTS_ON: bool.default('true'),
   TRIBUTE_API_KEY: z.string().trim().default(''),
   TRIBUTE_SUBSCRIPTION_ID: z.string().trim().default(''),
   TRIBUTE_NEW_CHECKOUT_URL: z.string().trim().default(''),
