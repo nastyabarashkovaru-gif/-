@@ -204,7 +204,7 @@ export function holidayPromoLine(day: ISODate) {
 export const holidayKey = (day: ISODate) => 'holiday_' + day;
 
 const togetherClosing = '<b>И помни: двигаться вместе всегда быстрее и легче, чем в одиночку.</b> Помести себя в заряженное окружение!';
-const environmentClosing = `<b>И помни:</b> если вокруг тебя спящие совы, которым от жизни ничего не надо, ты и сам станешь таким.
+const environmentClosing = `<b>И помни:</b> если вокруг тебя спящие особы, которым от жизни ничего не надо, ты и сам станешь таким.
 
 А если поместить себя в среду, где все работают каждый день и ты это видишь, то <b>ты и сам начнёшь расти.</b>`;
 
@@ -218,7 +218,7 @@ export const HOLIDAY_BROADCAST_TEMPLATES = HOLIDAY_BROADCASTS.flatMap((message, 
     : '<b>Сейчас эта среда стоит всего {p1} ₽ в месяц.</b> И поверь, она того стоит.\n\n👇🏼 <b>Жми кнопку ниже и заходи к нам!</b>';
   const publicTemplate = {
     day, key, title: `${day} · ${title}`, text: `${text}\n\n${closing}\n\n${invite}`,
-    imageUrl: `{public_url}/img/holiday-broadcasts/${day}.jpg?v=2`,
+    imageUrl: `{public_url}/img/holiday-broadcasts/${day}.jpg?v=${day === '2026-12-27' ? 3 : 2}`,
     buttons: [{ text: button, callback: 'choose_tariff' }], isMarketing: true,
   };
   if (!greeting) return [publicTemplate];
