@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { z } from 'zod';
 
 const bool = z
@@ -62,6 +63,10 @@ const schema = z.object({
 export type Config = z.infer<typeof schema>;
 
 export const config: Config = schema.parse(process.env);
+
+export function staticMiniAppDir() {
+  return config.STATIC_MINIAPP_DIR || resolve(process.cwd(), '../miniapp/dist');
+}
 
 export const isProd = config.NODE_ENV === 'production';
 

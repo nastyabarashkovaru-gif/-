@@ -8,7 +8,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import qs from 'qs';
 import { Prisma } from '@prisma/client';
-import { config, isProd } from './config';
+import { config, isProd, staticMiniAppDir } from './config';
 import { HttpError } from './http';
 import { meRoutes } from './routes/me';
 import { memberRoutes } from './routes/member';
@@ -77,7 +77,7 @@ export async function buildApp(opts: { logger?: boolean } = {}): Promise<Fastify
   await extra.registerExtraRoutes(app);
 
   // Статика: Mini App на «/», админка на «/admin/»
-  const miniDir = config.STATIC_MINIAPP_DIR || path.resolve(process.cwd(), '../miniapp/dist');
+  const miniDir = staticMiniAppDir();
   const adminDir = config.STATIC_ADMIN_DIR || path.resolve(process.cwd(), '../admin/dist');
   // index.html не кэшируем, чтобы после выкладки телефон сразу брал новую версию; файлы из assets/ с хэшем в имени — навсегда
   const setHeaders = (res: { setHeader: (k: string, v: string) => void }, file: string) => {

@@ -46,7 +46,7 @@ ${video}`,
   },
   january: {
     welcome: {
-      imageUrl: image('january'),
+      imageUrl: '{public_url}/img/bot-welcome-january-2027.jpg',
       text: `Привет! Очень рада тебя здесь видеть! <b>И С НАСТУПИВШИМ НОВЫМ ГОДОМ!</b> 🥹❤️
 
 На связи Настя, основатель сообщества «30 дней» — места, где мы меняемся по системе челленджей 🚀🔥
@@ -68,7 +68,7 @@ ${startLine}
 ${video}`,
     },
     how_to_join: {
-      imageUrl: image('planner'),
+      imageUrl: '{public_url}/img/bot-join-january-2027.jpg',
       text: `Ого, смело! <b>Остался один шаг до нового этапа в жизни!</b> 🥹🚀
 
 Чтобы вступить в сообщество, дай себе слово, что ты:
