@@ -7,6 +7,7 @@ import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
+import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
 import { holidayPromoLine, HOLIDAY_BROADCASTS, holidayKey } from './holidayBroadcasts';
 import { config } from '../config';
 import { setNotifier } from './notify';
@@ -33,6 +34,12 @@ export async function seedTemplates() {
         buttons: [], enabled: true, isMarketing: false, approved: true, capHours: 0,
       } });
     }
+  }
+  for (const { key, title, text, imageUrl, approved } of DECEMBER_CHALLENGE_BROADCASTS) {
+    await prisma.botMessageTemplate.upsert({ where: { key }, update: {}, create: {
+      key, title, text, imageUrl, approved, enabled: true, isMarketing: true, capHours: 0,
+      buttons: [{ text: 'ХОЧУ ВСТУПИТЬ!', callback: 'choose_tariff' }],
+    } });
   }
   // Цепочка владельца: тексты утверждены
   for (const t of CHAIN_TEMPLATES) {
@@ -535,6 +542,7 @@ export async function restartChain(userId: bigint) {
 export async function sendTemplate(userId: bigint, key: string, vars: Record<string, string | number>, dedupeKey: string, previewAt?: Date): Promise<'sent' | 'skipped' | 'failed'> {
   const tpl = await prisma.botMessageTemplate.findUnique({ where: { key } });
   if (!tpl || !tpl.enabled) return 'skipped';
+  if (!tpl.approved && !previewAt && dedupeKey.startsWith(challengeBroadcastPrefix(key))) return 'skipped';
   const user = await prisma.user.findUnique({ where: { id: userId } });
   if (!user || user.deletedAt || user.botBlocked || !user.allowsWrite) return 'skipped';
   if (tpl.isMarketing && !user.marketingOptIn && !previewAt) return 'skipped';
@@ -586,7 +594,8 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
           b.url === LEGACY_TRIBUTE_CHECKOUT_URL ||
           b.url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/new/`)
         );
-        if (config.BOT_TRIBUTE_ONLY && (joinsClub || paymentLink)) {
+        const challengeTariffButton = b.callback === 'choose_tariff' && DECEMBER_CHALLENGE_BROADCASTS.some((message) => message.key === key);
+        if (config.BOT_TRIBUTE_ONLY && !challengeTariffButton && (joinsClub || paymentLink)) {
           if (tributeButtonAdded) return null;
           tributeButtonAdded = true;
           return { text: 'ОПЛАТИТЬ😍', url: tributeCheckout };

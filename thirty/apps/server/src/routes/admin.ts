@@ -1,3 +1,4 @@
+import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
@@ -784,11 +785,19 @@ export async function adminRoutes(app: FastifyInstance) {
     // ───────── A14 бот ─────────
     r.get('/admin-api/bot/templates', perm('bot'), async () => {
       const templates = await prisma.botMessageTemplate.findMany({ orderBy: { key: 'asc' } });
-      const stats = await prisma.botMessageLog.groupBy({ by: ['templateKey', 'status'], _count: { _all: true } });
-      const clicks = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { clickedAt: { not: null } }, _count: { _all: true } });
-      const conv = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { convertedAt: { not: null } }, _count: { _all: true } });
+      const challengeKeys = DECEMBER_CHALLENGE_BROADCASTS.map(({ key }) => key);
+      const logScope = {
+        OR: [
+          { templateKey: { notIn: challengeKeys } },
+          ...challengeKeys.map((key) => ({ templateKey: key, dedupeKey: { startsWith: challengeBroadcastPrefix(key) } })),
+        ],
+      };
+      const stats = await prisma.botMessageLog.groupBy({ by: ['templateKey', 'status'], where: logScope, _count: { _all: true } });
+      const clicks = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { ...logScope, clickedAt: { not: null } }, _count: { _all: true } });
+      const conv = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { ...logScope, convertedAt: { not: null } }, _count: { _all: true } });
       return templates.map((t) => ({
         ...t,
+        scheduledAt: DECEMBER_CHALLENGE_BROADCASTS.find(({ key }) => t.key === key)?.scheduledAt,
         stats: {
           sent: stats.find((s) => s.templateKey === t.key && s.status === 'sent')?._count._all ?? 0,
           failed: stats.find((s) => s.templateKey === t.key && s.status === 'failed')?._count._all ?? 0,
@@ -822,7 +831,7 @@ export async function adminRoutes(app: FastifyInstance) {
       if (req.admin?.role !== 'owner') throw forbidden('forbidden');
       const { period, group } = parse(z.object({
         period: z.enum(['december', 'new_year', 'january', 'standard']),
-        group: z.enum(['personal', 'broadcasts']),
+        group: z.enum(['personal', 'broadcasts', 'december_challenge']),
       }), req.body);
       const { sendCampaignPreview } = await import('../modules/campaignPreview');
       const result = await sendCampaignPreview(period, group);

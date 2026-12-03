@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { api, dt } from '../api';
 import { Modal, Status, View, act, useLoad } from '../ui';
 
@@ -33,14 +33,27 @@ export function Reviews() {
   );
 }
 
+const moscowSchedule = new Intl.DateTimeFormat('ru', {
+  timeZone: 'Europe/Moscow', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit',
+});
+
+function previewBotText(text: string) {
+  return text.split(/(<b>[\s\S]*?<\/b>)/g).map((part, i) =>
+    part.startsWith('<b>') && part.endsWith('</b>') ? <b key={i}>{part.slice(3, -4)}</b> : <Fragment key={i}>{part}</Fragment>,
+  );
+}
+
 /** A14: шаблоны бота, выключатели, лимиты, статистика отправок/кликов/конверсий */
 export function Bot({ canPreview }: { canPreview: boolean }) {
   const s = useLoad(() => api('/admin-api/bot/templates'));
   const [edit, setEdit] = useState<any>(null);
   const [period, setPeriod] = useState('december');
+  type PreviewGroup = 'personal' | 'broadcasts' | 'december_challenge';
+  const [previewGroup, setPreviewGroup] = useState<PreviewGroup>('personal');
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewResult, setPreviewResult] = useState('');
-  const sendPreview = async (group: 'personal' | 'broadcasts') => {
+  const sendPreview = async (group: PreviewGroup) => {
+    setPreviewGroup(group);
     setPreviewBusy(true);
     setPreviewResult('');
     try {
@@ -68,16 +81,39 @@ export function Bot({ canPreview }: { canPreview: boolean }) {
           <button className="btn" disabled={previewBusy} onClick={() => void sendPreview('personal')}>Отправить мне всю цепочку</button>
           <button className="btn light" disabled={previewBusy} onClick={() => void sendPreview('broadcasts')}>Отправить мне рассылки по базе</button>
         </div>
-        {previewBusy && <p role="status">Отправляем сообщения…</p>}
-        {previewResult && <p role="status">{previewResult}</p>}
+        {previewGroup !== 'december_challenge' && previewBusy && <p role="status">Отправляем сообщения…</p>}
+        {previewGroup !== 'december_challenge' && previewResult && <p role="status">{previewResult}</p>}
       </section>}
       <div className="card muted">Тексты — предложения на согласование. Рекламные цепочки (B02, B04–B09) выключены, пока вы их не утвердите и не включите. Рекламные сообщения уходят только пользователям с согласием и содержат отписку /stop.</div>
       <View s={s}>{(rows: any[]) => (
-        <div className="card"><table><thead><tr><th>Шаблон</th><th>Вкл.</th><th>Утв.</th><th>Реклама</th><th>Задержка</th><th>Лимит</th><th>Отправлено</th><th>Ошибки</th><th>Клики</th><th>Конверсии</th><th /></tr></thead>
-          <tbody>{rows.map((t) => (
-            <tr key={t.key}><td><b>{t.title}</b><div className="muted">{t.key}</div></td><td>{t.enabled ? '✅' : '—'}</td><td>{t.approved ? '✅' : <span className="pill warn">черновик</span>}</td><td>{t.isMarketing ? 'да' : ''}</td><td>{t.delayMinutes} мин</td><td>{t.capHours} ч</td>
-              <td>{t.stats.sent}</td><td>{t.stats.failed}</td><td>{t.stats.clicks}</td><td>{t.stats.conversions}</td><td><button className="btn light" onClick={() => setEdit({ ...t, buttonsText: JSON.stringify(t.buttons) })}>Изменить</button></td></tr>
-          ))}</tbody></table></div>
+        <>
+          {canPreview && <section className="card">
+            <h2>Челлендж «21 день пересборки»</h2>
+            <p className="muted">Время московское. Дожимы получают участники, которым доставлен анонс.</p>
+            {rows.filter((t) => t.scheduledAt).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt)).map((t) => (
+              <details key={t.key} style={{ marginBottom: 12 }}>
+                <summary>
+                  <b>{moscowSchedule.format(new Date(t.scheduledAt))} · {t.title}</b>{' '}
+                  <span className={t.approved && t.enabled ? 'pill ok' : 'pill warn'}>{!t.enabled ? 'выключен' : t.approved ? 'утверждён' : 'черновик'}</span>
+                  {t.stats.sent > 0 && <span className="pill ok">Отправлено {t.stats.sent}</span>}
+                  {t.stats.failed > 0 && <span className="pill err">Ошибки {t.stats.failed}</span>}
+                </summary>
+                {t.imageUrl && <img src={t.imageUrl.replace('{public_url}', window.location.origin)} alt={t.title} style={{ display: 'block', maxWidth: 'min(100%, 520px)', borderRadius: 12, marginTop: 12 }} />}
+                <p style={{ whiteSpace: 'pre-wrap', maxWidth: 700 }}>{previewBotText(t.text)}</p>
+                <p className="muted">Кнопка «ХОЧУ ВСТУПИТЬ!» открывает тарифы.</p>
+                <button className="btn light" onClick={() => setEdit({ ...t, buttonsText: JSON.stringify(t.buttons) })}>Изменить</button>
+              </details>
+            ))}
+            <button className="btn" disabled={previewBusy} onClick={() => void sendPreview('december_challenge')}>Отправить анонс и дожимы в @bar_barash</button>
+            {previewGroup === 'december_challenge' && previewBusy && <p role="status">Отправляем сообщения…</p>}
+            {previewGroup === 'december_challenge' && previewResult && <p role="status">{previewResult}</p>}
+          </section>}
+          <div className="card"><table><thead><tr><th>Шаблон</th><th>Вкл.</th><th>Утв.</th><th>Реклама</th><th>Задержка</th><th>Лимит</th><th>Отправлено</th><th>Ошибки</th><th>Клики</th><th>Конверсии</th><th /></tr></thead>
+            <tbody>{rows.map((t) => (
+              <tr key={t.key}><td><b>{t.title}</b><div className="muted">{t.key}</div></td><td>{t.enabled ? '✅' : '—'}</td><td>{t.approved ? '✅' : <span className="pill warn">черновик</span>}</td><td>{t.isMarketing ? 'да' : ''}</td><td>{t.delayMinutes} мин</td><td>{t.capHours} ч</td>
+                <td>{t.stats.sent}</td><td>{t.stats.failed}</td><td>{t.stats.clicks}</td><td>{t.stats.conversions}</td><td><button className="btn light" onClick={() => setEdit({ ...t, buttonsText: JSON.stringify(t.buttons) })}>Изменить</button></td></tr>
+            ))}</tbody></table></div>
+        </>
       )}</View>
       <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.title ?? ''}>
         {edit && (

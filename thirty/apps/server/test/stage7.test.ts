@@ -4,7 +4,8 @@ import { setTelegramTransport, webhookSecret } from '../src/lib/telegram';
 import { seedTemplates } from '../src/modules/bot';
 import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
-import { runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
+import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
 import { hashPassword } from '../src/auth/admin';
 import { decideStoryRequest } from '../src/modules/stories';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
@@ -138,6 +139,54 @@ it('праздничная рассылка соблюдает своё врем
   expect(calls[1].body.reply_markup).toBeUndefined();
 });
 
+it('анонс челленджа получают и покупатели, дожим — после утверждения и только получателям анонса', async () => {
+  clock.set('2026-08-20T09:00:00Z');
+  for (const id of [356, 357, 358]) await start(id);
+  await prisma.user.update({ where: { id: 358n }, data: { marketingOptIn: false } });
+  await buy(357);
+  calls = [];
+
+  clock.set('2026-12-03T14:34:59Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls).toHaveLength(0);
+  clock.set('2026-12-03T14:35:00Z');
+  await runDecemberChallengeBroadcast();
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ method, body }) => [method, body.chat_id])).toEqual([
+    ['sendPhoto', 356], ['sendMessage', 356], ['sendPhoto', 357], ['sendMessage', 357],
+  ]);
+  expect(calls[0].body.photo).toMatch(/challenge-prep-2027\.jpg$/);
+  for (const c of [calls[1], calls[3]]) {
+    expect(c.body.text).toContain('<b>УЖЕ 7 ДЕКАБРЯ</b>');
+    expect(c.body.reply_markup.inline_keyboard).toEqual([[{
+      text: 'ХОЧУ ВСТУПИТЬ!', callback_data: expect.stringMatching(/^choose_tariff:/),
+    }]]);
+  }
+  const app = await getApp();
+  const tap = await app.inject({
+    method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
+    payload: { callback_query: { id: 'challenge-tariffs', from: { id: 357 }, data: calls[3].body.reply_markup.inline_keyboard[0][0].callback_data, message: { chat: { id: 357 } } } },
+  });
+  expect(tap.statusCode).toBe(200);
+  expect(sent().at(-1)).toMatch(/выбери свой тариф/i);
+
+  await start(359);
+  await start(360);
+  await prisma.botMessageLog.createMany({ data: [
+    { userId: 359n, templateKey: DECEMBER_ANNOUNCEMENT_KEY, dedupeKey: 'preview:holiday:challenge:359', status: 'sent' },
+    { userId: 360n, templateKey: DECEMBER_ANNOUNCEMENT_KEY, dedupeKey: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) + '360', status: 'failed' },
+  ] });
+  calls = [];
+  clock.set('2026-12-04T15:00:00Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls).toHaveLength(0);
+  await prisma.botMessageTemplate.update({ where: { key: DECEMBER_CHALLENGE_BROADCASTS[1].key }, data: { approved: true } });
+  await runDecemberChallengeBroadcast();
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ body }) => body.chat_id)).toEqual([356, 357]);
+  expect(sent().every((text) => text.includes('А что ты хочешь оставить в 2026?'))).toBe(true);
+});
+
 it('владелица может отправить себе выбранный период и рассылки по базе без смены подписки', async () => {
   await start(353);
   await start(354);
@@ -151,7 +200,7 @@ it('владелица может отправить себе выбранный
   const login = await app.inject({ method: 'POST', url: '/admin-api/auth/login', payload: { login: 'owner-preview', password } });
   expect(login.statusCode).toBe(200);
   const cookies = Object.fromEntries(login.cookies.map((cookie) => [cookie.name, cookie.value]));
-  const preview = (group: 'personal' | 'broadcasts') => app.inject({
+  const preview = (group: 'personal' | 'broadcasts' | 'december_challenge') => app.inject({
     method: 'POST', url: '/admin-api/bot/campaign-preview', cookies, headers: { 'x-csrf-token': login.json().csrf },
     payload: { period: 'new_year', group },
   });
@@ -160,6 +209,12 @@ it('владелица может отправить себе выбранный
   expect(sent().some((text) => text.includes('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'))).toBe(true);
   expect(sent().some((text) => text.includes('ТВОЯ СКИДКА СКОРО СГОРИТ'))).toBe(true);
   expect((await preview('broadcasts')).json()).toEqual({ sent: 17, skipped: 0, failed: 0 });
+  expect((await preview('december_challenge')).json()).toEqual({ sent: 4, skipped: 0, failed: 0 });
+  expect(sent().some((text) => text.includes('Сегодня стартуем!'))).toBe(true);
+  const templates = await app.inject({ method: 'GET', url: '/admin-api/bot/templates', cookies });
+  expect(templates.json().find((t: { key: string }) => t.key === DECEMBER_ANNOUNCEMENT_KEY)).toMatchObject({
+    scheduledAt: '2026-12-03T17:35:00+03:00', stats: { sent: 0 },
+  });
   expect(calls.every((c) => c.body.chat_id === 353)).toBe(true);
   expect(await prisma.subscription.findUnique({ where: { id: before.id } })).toEqual(before);
 });
