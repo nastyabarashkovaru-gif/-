@@ -1,14 +1,52 @@
 import { localDate, startOfLocalDay } from '@thirty/domain';
+import type { Prisma } from '@prisma/client';
 import { clock } from '../clock';
 import { config } from '../config';
 import { prisma } from '../db';
 import { LIVE_STATUSES } from '../modules/billing';
 import { sendTemplate } from '../modules/bot';
 import { HOLIDAY_BROADCASTS, holidayKey, holidayBroadcastHour } from '../modules/holidayBroadcasts';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
 import { priceVars } from './chains';
 
 const MOSCOW = 'Europe/Moscow';
 const BATCH_SIZE = 70;
+const botAudience = {
+  deletedAt: null, botBlocked: false, allowsWrite: true,
+  OR: [{ chainStartedAt: { not: null } }, { botLogs: { some: { templateKey: 'welcome' } } }],
+} satisfies Prisma.UserWhereInput;
+
+export async function runDecemberChallengeBroadcast(now = clock.now(), send = sendTemplate) {
+  if (!config.HOLIDAY_BROADCASTS_ON || config.DEMO_MODE) return;
+  const day = localDate(now, MOSCOW);
+  const message = DECEMBER_CHALLENGE_BROADCASTS.find(({ scheduledAt }) =>
+    scheduledAt.startsWith(day) && now.getTime() >= Date.parse(scheduledAt),
+  );
+  if (!message) return;
+
+  const template = await prisma.botMessageTemplate.findUnique({ where: { key: message.key }, select: { approved: true, enabled: true } });
+  if (!template?.approved || !template.enabled) return;
+
+  const prefix = challengeBroadcastPrefix(message.key);
+  const audience: Prisma.UserWhereInput = {
+    ...botAudience,
+    marketingOptIn: true,
+    botLogs: {
+      none: { dedupeKey: { startsWith: prefix } },
+      ...(message.key === DECEMBER_ANNOUNCEMENT_KEY ? {} : {
+        some: { dedupeKey: { startsWith: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) }, status: 'sent' },
+      }),
+    },
+  };
+  const users = await prisma.user.findMany({ where: audience, select: { id: true }, orderBy: { id: 'asc' }, take: BATCH_SIZE });
+  if (!users.length) return;
+  const counts = { sent: 0, skipped: 0, failed: 0 };
+  for (const { id } of users) {
+    const outcome = await send(id, message.key, {}, prefix + id.toString());
+    counts[outcome]++;
+  }
+  console.info('[december-challenge-broadcast]', message.key, JSON.stringify(counts));
+}
 
 /** Рассылка по всем доступным пользователям бота, с отдельным поздравлением для действующих участниц. */
 export async function runHolidayBroadcasts(now = clock.now(), send = sendTemplate) {
@@ -23,9 +61,8 @@ export async function runHolidayBroadcasts(now = clock.now(), send = sendTemplat
     subscriptions: { none: { test: false, OR: [{ providerSubscriptionId: { not: null } }, { priceVariant: 'tribute' }, { status: live.status }] } },
   };
   const dedupePrefix = 'holiday:' + day + ':';
-  const botAudience = {
-    deletedAt: null, botBlocked: false, allowsWrite: true,
-    AND: [{ OR: [{ chainStartedAt: { not: null } }, { botLogs: { some: { templateKey: 'welcome' } } }] }],
+  const audience = {
+    ...botAudience,
     botLogs: { none: { dedupeKey: { startsWith: dedupePrefix } } },
   };
   const vars = await priceVars();
@@ -34,14 +71,14 @@ export async function runHolidayBroadcasts(now = clock.now(), send = sendTemplat
     ...(broadcast.greeting ? [[{ subscriptions: { some: live } }, holidayKey(day) + '_greeting'] as const] : []),
   ] as const) {
     const users = await prisma.user.findMany({
-      where: { ...botAudience, ...filter },
+      where: { ...audience, ...filter },
       select: { id: true },
       orderBy: { id: 'asc' },
       take: BATCH_SIZE,
     });
     for (const { id } of users) {
       // Статус оплаты мог поменяться в процессе обработки партии.
-      if (!(await prisma.user.findFirst({ where: { id, ...botAudience, ...filter }, select: { id: true } }))) continue;
+      if (!(await prisma.user.findFirst({ where: { id, ...audience, ...filter }, select: { id: true } }))) continue;
       await send(id, key, vars, dedupePrefix + id.toString());
     }
   }
