@@ -206,7 +206,7 @@ export const holidayKey = (day: ISODate) => 'holiday_' + day;
 const togetherClosing = '<b>И помни: двигаться вместе всегда быстрее и легче, чем в одиночку.</b> Помести себя в заряженное окружение!';
 const environmentClosing = `<b>И помни:</b> если вокруг тебя спящие особы, которым от жизни ничего не надо, ты и сам станешь таким.
 
-А если поместить себя в среду, где все работают каждый день и ты это видишь, то <b>ты и сам начнёшь расти.</b>`;
+А если поместить себя в среду, где все работают каждый день и ты это видишь, то <b>ты и сам начнёшь расти!</b> 😍`;
 
 export const HOLIDAY_BROADCAST_TEMPLATES = HOLIDAY_BROADCASTS.flatMap((message, index) => {
   const { day, title, text, greeting, button } = message;
