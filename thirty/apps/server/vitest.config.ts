@@ -9,6 +9,7 @@ export default defineConfig({
       PAYMENT_PROVIDER: 'mock',
       PUBLIC_URL: 'https://thirty.example',
       UPLOAD_DIR: '/tmp/thirty-test-uploads',
+      STATIC_MINIAPP_DIR: '/tmp/thirty-test-no-static',
       NODE_ENV: 'test',
     },
     globalSetup: ['./test/globalSetup.ts'],

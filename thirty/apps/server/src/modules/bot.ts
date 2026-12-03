@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { localDate } from '@thirty/domain';
 import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
@@ -9,7 +11,7 @@ import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
 import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
 import { holidayPromoLine, HOLIDAY_BROADCAST_TEMPLATES } from './holidayBroadcasts';
-import { config } from '../config';
+import { config, staticMiniAppDir } from '../config';
 import { setNotifier } from './notify';
 import { track } from './analytics';
 import { currentTributeCheckout, TRIBUTE_CHECKOUT_URL } from './tributeOffer';
@@ -538,6 +540,20 @@ export function imageUrlOf(url: string | null | undefined) {
   return url ? url.replace('{public_url}', config.PUBLIC_URL.replace(/\/$/, '')) : null;
 }
 
+/** Telegram can reuse the old file for a URL; upload bundled bot cards from the deployed build. */
+async function botPhoto(image: string | null) {
+  const prefix = config.PUBLIC_URL.replace(/\/$/, '') + '/img/';
+  if (!image?.startsWith(prefix)) return image;
+  const filename = image.slice(prefix.length).split('?', 1)[0];
+  if (!/^[\w.-]+\.(?:png|jpe?g)$/i.test(filename)) return image;
+  const file = await readFile(join(staticMiniAppDir(), 'img', filename)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!file) return image;
+  return { file, filename, contentType: filename.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg' };
+}
+
 /**
  * Отправка шаблона с защитами: включён ли шаблон, разрешено ли писать, согласие на рекламу,
  * лимит частоты на шаблон и общий лимит рекламы в сутки, дедупликация по ключу.
@@ -657,7 +673,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
     const text = render(rawText, vars).replace(/\n{3,}/g, '\n\n').trim();
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
-    const image = imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null));
+    const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null)));
     if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {
       if (image) {
@@ -920,7 +936,7 @@ export async function handleUpdate(update: TgUpdate) {
     const now = clock.now();
     const today = localDate(now, tz);
     const campaign = decemberBotMessage('welcome', today) ?? holidayOpening[campaignPeriod(today)]?.welcome;
-    const image = imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl);
+    const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));
     const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
     if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
     else {

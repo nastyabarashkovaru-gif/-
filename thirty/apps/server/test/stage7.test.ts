@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { api, clock, getApp, grantMembership, prisma, resetDb } from './helpers';
 import { setTelegramTransport, webhookSecret } from '../src/lib/telegram';
@@ -8,6 +10,7 @@ import { runPrePurchaseChains } from '../src/jobs/chains';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
 import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
 import { HOLIDAY_BROADCAST_TEMPLATES } from '../src/modules/holidayBroadcasts';
+import { sendCampaignPreview } from '../src/modules/campaignPreview';
 import { hashPassword } from '../src/auth/admin';
 import { decideStoryRequest } from '../src/modules/stories';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
@@ -120,10 +123,10 @@ it('показывает декабрьские сообщения и перек
   await start(344);
   const januaryWelcome = calls.findLast((c) => c.body.chat_id === 344 && String(c.body.caption ?? c.body.text).includes('СТАРТУЕМ УЖЕ'))!;
   expect(januaryWelcome.body.caption ?? januaryWelcome.body.text).toContain('СТАРТУЕМ УЖЕ 11 ЯНВАРЯ');
-  expect(calls.find((c) => c.body.chat_id === 344 && c.method === 'sendPhoto')?.body.photo).toMatch(/holiday-january\.jpg$/);
+  expect(calls.find((c) => c.body.chat_id === 344 && c.method === 'sendPhoto')?.body.photo).toMatch(/bot-welcome-january-2027\.jpg$/);
   expect((await tap('how_to_join', 344)).statusCode).toBe(200);
   const januaryJoin = calls.at(-1)!;
-  expect(januaryJoin.body.photo).toMatch(/holiday-planner\.jpg$/);
+  expect(januaryJoin.body.photo).toMatch(/bot-join-january-2027\.jpg$/);
   expect(januaryJoin.body.caption).toContain('дай себе слово, что ты:');
   expect(januaryJoin.body.caption).toContain('<b>маленькие ежедневные действия к своей цели</b>');
   expect(januaryJoin.body.caption).toContain('<b>ВХОД СЕЙЧАС - ВСЕГО 33р/день (999р/мес)</b>');
@@ -150,6 +153,37 @@ it('обновляет старую фразу в сохранённых шаб�
   expect(templates.find((t) => t.key === 'holiday_inside')?.enabled).toBe(false);
   expect(templates.find((t) => t.key === 'saved_copy')?.text).toBe(`Начало\n\n<b>${TOGETHER_LINE}</b>\n\nКонец`);
   expect(templates.find((t) => t.key === 'other_copy')?.text).toBe(TOGETHER_LINE);
+});
+
+it('прикрепляет файлы карточек на /start и в предпросмотре всех личных периодов', async () => {
+  const previousStaticDir = config.STATIC_MINIAPP_DIR;
+  config.STATIC_MINIAPP_DIR = resolve(process.cwd(), '../miniapp/public');
+  try {
+    clock.set('2027-01-05T13:00:00Z');
+    await start(361);
+    await prisma.user.update({ where: { id: 361n }, data: { username: 'bar_barash' } });
+    const welcome = calls.find(({ method }) => method === 'sendPhoto')?.body.photo;
+    expect(welcome?.filename).toBe('bot-welcome-january-2027.jpg');
+    expect(welcome?.file.equals(await readFile(resolve(config.STATIC_MINIAPP_DIR, 'img', welcome.filename)))).toBe(true);
+
+    const firstCards = {
+      standard: ['bot-welcome-v3.jpg', 'bot-rules.jpg'],
+      december: ['bot-welcome-december-2026.jpg', 'bot-join-december-2026.jpg'],
+      new_year: ['holiday-new-year.jpg', 'holiday-gift.jpg'],
+      january: ['bot-welcome-january-2027.jpg', 'bot-join-january-2027.jpg'],
+    } as const;
+    for (const period of ['standard', 'december', 'new_year', 'january'] as const) {
+      calls = [];
+      expect(await sendCampaignPreview(period, 'personal')).toMatchObject({ skipped: 0, failed: 0 });
+      const photos = calls.filter(({ method }) => method === 'sendPhoto').map(({ body }) => body.photo);
+      expect(photos.map((photo) => photo.filename)).toEqual([...firstCards[period], 'tariffs-compare-h.jpg', 'chain-value.png']);
+      for (const photo of photos) {
+        expect(photo.file.equals(await readFile(resolve(config.STATIC_MINIAPP_DIR, 'img', photo.filename)))).toBe(true);
+      }
+    }
+  } finally {
+    config.STATIC_MINIAPP_DIR = previousStaticDir;
+  }
 });
 
 it('праздничная рассылка соблюдает своё время, исключает покупателей из продаж и не дублирует', async () => {
