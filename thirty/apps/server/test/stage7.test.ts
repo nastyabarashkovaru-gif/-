@@ -4,6 +4,8 @@ import { setTelegramTransport, webhookSecret } from '../src/lib/telegram';
 import { seedTemplates } from '../src/modules/bot';
 import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
+import { runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
+import { hashPassword } from '../src/auth/admin';
 import { decideStoryRequest } from '../src/modules/stories';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
 import { MockProvider, signMock } from '../src/payments/mock';
@@ -45,7 +47,7 @@ async function start(id: number) {
 it('показывает декабрьские сообщения и переключает набор на 1 и 11 января по Москве', async () => {
   const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
   expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
-    '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-01', '2027-01-01', '2027-01-01', '2027-01-11', '2027-01-11', '2027-01-14',
+    '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-01', '2027-01-01', '2027-01-11', '2027-01-11', '2027-01-11', '2027-01-14',
   ]);
   const promo = await prisma.promo.findUniqueOrThrow({ where: { code: 'СТАРТ' } });
   expect(await promoWindow(promo, new Date('2026-12-13T09:00:00Z'))).not.toBeNull();
@@ -77,7 +79,7 @@ it('показывает декабрьские сообщения и перек
   expect(click.statusCode).toBe(200);
   const join = calls.at(-1)!;
   expect(join).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-join-december-2026\.jpg$/) } });
-  expect(join.body.caption).toContain('<b>ВХОД СЕЙЧАС — ВСЕГО 33₽/день 🤯😍 (999₽/мес)</b>');
+  expect(join.body.caption).toContain('<b>ВХОД СЕЙЧАС — ВСЕГО 33/день (999₽ /мес)</b>');
   expect(join.body.caption).toContain('<b>ЖМИ КНОПКУ НИЖЕ:</b>');
   expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
 
@@ -87,11 +89,78 @@ it('показывает декабрьские сообщения и перек
 
   clock.set('2026-12-14T21:00:00Z');
   await start(342);
-  expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
-  expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 1 ЯНВАРЯ');
-  clock.set('2027-01-01T21:00:00Z');
+  expect(calls.at(-1)?.body.photo).toMatch(/holiday-new-year\.jpg$/);
+  expect(calls.at(-1)?.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
+  expect(calls.at(-1)?.body.caption).toContain('Вход закроется ЧЕРЕЗ 16 ДНЕЙ');
+  const tap = (data: string) => app.inject({
+    method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
+    payload: { callback_query: { id: 'new-year-join', from: { id: 342 }, data, message: { chat: { id: 342 } } } },
+  });
+  expect((await tap('how_to_join')).statusCode).toBe(200);
+  expect(calls.at(-1)?.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'Что внутри?', callback_data: 'holiday_inside' });
+  expect((await tap('holiday_inside')).statusCode).toBe(200);
+  expect(calls.at(-1)?.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ОПЛАТИТЬ😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
+  clock.set('2026-12-31T20:59:00Z');
   await start(343);
-  expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 11 ЯНВАРЯ');
+  expect(calls.at(-1)?.body.caption).toContain('Вход закроется СЕГОДНЯ');
+  clock.set('2026-12-31T21:00:00Z');
+  await start(344);
+  const januaryWelcome = calls.findLast((c) => c.body.chat_id === 344 && String(c.body.caption ?? c.body.text).includes('СТАРТУЕМ УЖЕ'))!;
+  expect(januaryWelcome.body.caption ?? januaryWelcome.body.text).toContain('СТАРТУЕМ УЖЕ 11 ЯНВАРЯ');
+  clock.set('2027-01-08T10:00:00Z');
+  expect((await api('GET', '/api/checkout/preview?tariff=m1', 344)).body).toMatchObject({
+    startsOn: '2027-01-11', tariff: { price: 999 }, flows: [{ startsOn: '2027-01-01' }],
+  });
+  clock.set('2027-01-11T21:00:00Z');
+  await start(345);
+  expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
+  expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 14 ЯНВАРЯ');
+});
+
+it('праздничная рассылка соблюдает своё время, исключает покупателей из продаж и не дублирует', async () => {
+  clock.set('2026-08-20T09:00:00Z');
+  for (const id of [350, 351, 352]) await start(id);
+  await prisma.user.update({ where: { id: 352n }, data: { marketingOptIn: false } });
+  clock.set('2026-12-28T13:00:00Z');
+  await buy(351);
+  calls = [];
+
+  clock.set('2026-12-31T10:59:00Z');
+  await runHolidayBroadcasts();
+  expect(calls).toHaveLength(0);
+  clock.set('2026-12-31T11:00:00Z');
+  await runHolidayBroadcasts();
+  await runHolidayBroadcasts();
+  expect(calls.map((c) => c.body.chat_id)).toEqual([350, 351]);
+  expect(calls[0].body.caption).toContain('ЗАКРОЕТСЯ ДОСТУП');
+  expect(calls[0].body.reply_markup.inline_keyboard[0][0].callback_data).toMatch(/^choose_tariff:/);
+  expect(calls[1].body.caption).toContain('С НАСТУПАЮЩИМ 2027 ГОДОМ');
+  expect(calls[1].body.reply_markup).toBeUndefined();
+});
+
+it('владелица может отправить себе выбранный период и рассылки по базе без смены подписки', async () => {
+  await start(353);
+  await start(354);
+  await buy(353);
+  await prisma.user.update({ where: { id: 353n }, data: { username: 'barashkova_a', allowsWrite: true, marketingOptIn: false } });
+  const before = await prisma.subscription.findFirstOrThrow({ where: { userId: 353n } });
+  const password = 'local-test-password';
+  await prisma.adminUser.create({ data: { login: 'owner-preview', role: 'owner', passwordHash: await hashPassword(password) } });
+  const app = await getApp();
+  const login = await app.inject({ method: 'POST', url: '/admin-api/auth/login', payload: { login: 'owner-preview', password } });
+  expect(login.statusCode).toBe(200);
+  const cookies = Object.fromEntries(login.cookies.map((cookie) => [cookie.name, cookie.value]));
+  const preview = (group: 'personal' | 'broadcasts') => app.inject({
+    method: 'POST', url: '/admin-api/bot/campaign-preview', cookies, headers: { 'x-csrf-token': login.json().csrf },
+    payload: { period: 'new_year', group },
+  });
+  calls = [];
+  expect((await preview('personal')).json()).toEqual({ sent: 15, skipped: 0, failed: 0 });
+  expect(sent().some((text) => text.includes('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'))).toBe(true);
+  expect(sent().some((text) => text.includes('ТВОЯ СКИДКА СКОРО СГОРИТ'))).toBe(true);
+  expect((await preview('broadcasts')).json()).toEqual({ sent: 17, skipped: 0, failed: 0 });
+  expect(calls.every((c) => c.body.chat_id === 353)).toBe(true);
+  expect(await prisma.subscription.findUnique({ where: { id: before.id } })).toEqual(before);
 });
 
 async function buy(userId: number) {

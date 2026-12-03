@@ -1,3 +1,5 @@
+import { NEW_YEAR_INSIDE } from './holidayMessages';
+
 /**
  * Шаблоны сообщений бота — ПРЕДЛАГАЕМЫЕ тексты на согласование владельцем (approved=false).
  * Служебные включены (без них не работают подтверждения оплаты и отмены), рекламные цепочки выключены
@@ -80,6 +82,7 @@ export const CHAIN_TEMPLATES: TemplateSeed[] = [
 ];
 
 export const DEFAULT_TEMPLATES: TemplateSeed[] = [
+  { key: 'holiday_inside', title: 'Праздничная цепочка · Что внутри?', text: NEW_YEAR_INSIDE, buttons: [{ text: 'ОПЛАТИТЬ😍', callback: 'choose_tariff' }], enabled: true, isMarketing: false, delayMinutes: 0, capHours: 0, priority: 100 },
   // B01–B03
   { key: 'welcome', title: 'Цепочка 01. /start — приветствие (один раз)', text: WELCOME_TEXT, imageUrl: WELCOME_IMAGE, buttons: WELCOME_BUTTONS, enabled: true, isMarketing: false, delayMinutes: 0, capHours: 0, priority: 100 },
   { key: 'pay_retry', title: 'Цепочка 01г. Оплата не завершилась (через 5 минут)', text: PAY_RETRY_TEXT, buttons: PAY_RETRY_BUTTONS, enabled: true, isMarketing: false, delayMinutes: 5, capHours: 0, priority: 100 },

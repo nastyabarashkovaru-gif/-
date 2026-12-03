@@ -15,6 +15,7 @@ import { isCloudPaymentsHostedUrl } from '../payments/cloudpaymentsGateway';
 import type { ParsedWebhook, SubscriptionRef } from '../payments/types';
 import { ensureFlow } from './flows';
 import { redeemOnPayment } from './promos';
+import { campaignSalesWindow } from './decemberCampaign';
 import { track } from './analytics';
 import { paymentAlert } from './paymentAlerts';
 import { notify } from './notify';
@@ -51,6 +52,13 @@ export async function isGatewayNotification(event: ParsedWebhook) {
 }
 
 // ───────────── Персональное предложение (таймер 3 часа) ─────────────
+
+async function purchasePlan(now: Date, tz: string, months: number) {
+  const today = localDate(now, tz);
+  const window = campaignSalesWindow(today);
+  const cutoff = window ? (window.start.slice(0, 7) === today.slice(0, 7) ? Number(today.slice(8)) : 0) : await getSetting('flow.lateJoinUntilDay');
+  return planPurchase({ now, tz, months, lateJoinUntilDay: cutoff });
+}
 
 /**
  * Таймер скидки на 3 часа хранится на сервере. Пока он идёт, повторное открытие тарифов его не сбрасывает;
@@ -109,6 +117,7 @@ export async function offerState(userId: bigint) {
   const o = await currentOffer(userId);
   const promo = Boolean(o.active);
   return {
+    promoEntryEnabled: !config.CP_HOSTED_CHECKOUT_ON,
     offer: { started: o.started, active: promo, expiresAt: o.active?.expiresAt ?? o.intro?.expiresAt ?? null, msLeft: o.msLeft, kind: o.active?.kind ?? null, promoCode: o.active?.promoId ? (await prisma.promo.findUnique({ where: { id: o.active.promoId } }))?.code ?? null : null },
     // Цена со скидкой — всегда (14.11); таймер на экране — игровой
     tariffs: tariffs.map((t) => tariffView(t, true)),
@@ -125,7 +134,7 @@ export async function checkoutPreview(userId: bigint, tariffId: string, comeback
   const tariff = await prisma.tariff.findUnique({ where: { id: tariffId } });
   if (!tariff || !tariff.active) throw notFound('tariff_not_found');
   const tz = await getSetting('flow.timezone');
-  const plan = planPurchase({ now: clock.now(), tz, months: tariff.months, lateJoinUntilDay: await getSetting('flow.lateJoinUntilDay') });
+  const plan = await purchasePlan(clock.now(), tz, tariff.months);
   const o = await currentOffer(userId);
   let view = tariffView(tariff, true);
   let offer = { active: Boolean(o.active), msLeft: o.msLeft };
@@ -185,17 +194,16 @@ export async function createCheckout(userId: bigint, tariffId: string, idempoten
   const missing = REQUIRED_CONSENTS.filter((k) => !have.has(k));
   if (missing.length) throw badRequest('consents_required', 'Подтвердите согласия перед оплатой', { missing });
   const tz0 = await getSetting('flow.timezone');
-  const plan0 = planPurchase({ now: clock.now(), tz: tz0, months: tariff.months, lateJoinUntilDay: await getSetting('flow.lateJoinUntilDay') });
+  const now = clock.now();
+  const plan0 = await purchasePlan(now, tz0, tariff.months);
   if (await blockingSubscription(userId, plan0.firstFlow)) throw conflict('already_subscribed', 'У вас уже есть действующая подписка');
   const back = comeback ? await activeComeback(userId) : null;
   const backPrice = back ? await comebackPrice(back, tariffId) : null;
   if (comeback && (!back || !backPrice)) throw conflict('comeback_expired', 'Время предложения по прежней цене закончилось');
 
   const checkout = config.CP_HOSTED_CHECKOUT_ON ? 'hosted_checkout' : config.CP_GATEWAY_CHECKOUT_ON ? 'gateway_checkout' : 'checkout';
-  const key = `${checkout}:${userId}:${idempotencyKey}`;
-
-  // Скидка действует всегда (14.11): таймер и «скидка сгорела» — игровые сообщения, по старой ссылке из бота тоже цена со скидкой
   const q0 = quote(tariff, true);
+  const key = `${checkout}:${userId}:${idempotencyKey}`;
   // Возврат по прежней цене: сумма — цена закончившейся подписки, срок — до конца таймера
   const q = back && backPrice ? { ...q0, price: backPrice.price, variant: backPrice.variant ?? (await prisma.subscription.findFirst({ where: { userId }, orderBy: { createdAt: 'desc' } }))?.priceVariant ?? q0.variant } : q0;
   const plan = plan0;

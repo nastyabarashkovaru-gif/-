@@ -148,6 +148,8 @@ export async function runPrePurchaseChains(now = clock.now(), send: Send = sendT
   const today = localDate(now, tz);
   const hour = DateTime.fromJSDate(now, { zone: tz }).hour;
   if (hour < FLOW_EVE_HOUR) return;
+  // Эти даты закрывает отдельная рассылка по базе. Личная цепочка от входа продолжает работать.
+  if (['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-09', '2027-01-10', '2027-01-11'].includes(today)) return;
   // 10 — послезавтра, 11 — завтра + СТАРТ, 15 — сегодня
   const nextStart = nextMarketingStart(today, now);
   const startVars = { ...vars, start_date: humanDate(nextStart) };

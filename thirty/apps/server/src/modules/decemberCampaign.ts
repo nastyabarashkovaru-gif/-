@@ -1,8 +1,50 @@
+import { addDays, type ISODate } from '@thirty/domain';
+
 export const DECEMBER_SALES_OPEN = '2026-12-01';
 export const DECEMBER_START = '2026-12-14';
 export const DECEMBER_STARTS = [DECEMBER_SALES_OPEN, '2026-12-05', '2026-12-09', DECEMBER_START];
 export const JANUARY_FIRST_START = '2027-01-01';
 export const JANUARY_START = '2027-01-11';
+export const NEW_YEAR_SALES_OPEN = '2026-12-15';
+export const NEW_YEAR_SALES_CLOSE = '2026-12-31';
+
+export const CAMPAIGN_PREVIEW_DATES = {
+  standard: '2027-01-12',
+  december: '2026-12-07',
+  new_year: '2026-12-30',
+  january: '2027-01-10',
+} as const;
+
+export type CampaignPeriod = keyof typeof CAMPAIGN_PREVIEW_DATES;
+
+export function campaignPeriod(today: string): CampaignPeriod {
+  if (today >= DECEMBER_SALES_OPEN && today <= DECEMBER_START) return 'december';
+  if (today >= NEW_YEAR_SALES_OPEN && today <= NEW_YEAR_SALES_CLOSE) return 'new_year';
+  if (today >= JANUARY_FIRST_START && today <= JANUARY_START) return 'january';
+  return 'standard';
+}
+
+export function campaignSalesWindow(today: ISODate): { start: ISODate; closesOn: ISODate } | null {
+  const period = campaignPeriod(today);
+  if (period === 'december') {
+    const start = DECEMBER_STARTS.find((date) => date >= today)! as ISODate;
+    return { start, closesOn: start };
+  }
+  if (period === 'new_year') return { start: JANUARY_FIRST_START, closesOn: NEW_YEAR_SALES_CLOSE };
+  if (period === 'january') return { start: JANUARY_START, closesOn: JANUARY_START };
+  return null;
+}
+
+/** У «СТАРТ» несколько отдельных окон. Даты включают весь местный день. */
+export function campaignPromoDates(today: ISODate): { from: ISODate; through: ISODate } | null {
+  if (today >= '2026-12-25' && today <= JANUARY_FIRST_START) return { from: '2026-12-25', through: JANUARY_FIRST_START };
+  if (today >= '2027-01-10' && today <= JANUARY_START) return { from: '2027-01-10', through: JANUARY_START };
+  for (const date of DECEMBER_STARTS as ISODate[]) {
+    const eve = addDays(date, -1);
+    if (today >= eve && today <= date) return { from: eve, through: date };
+  }
+  return null;
+}
 
 const messages = {
   welcome: {
@@ -28,30 +70,30 @@ const messages = {
 Давай вместе подготовимся к 2027 году! Чтобы войти в него правильно!
 
 <b>СТАРТ УЖЕ {start_date} 🔥‼️</b>
+<b>Вход закроется {days_left}!</b>
 
 👉 Чтоб узнать подробнее, <b>ОТКРЫВАЙ <a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a></b> (6 мин) или читай <b><a href="{rules_url}">ЭТОТ ФАЙЛ</a></b>.`,
   },
   how_to_join: {
     imageUrl: '{public_url}/img/bot-join-december-2026.jpg',
-    text: `Ого, <b>остался всего один шаг</b>, чтобы начать подготовку к своему лучшему, 2027 году! 🥹💜
+    text: `Ого, <b>остался всего один шаг</b>, чтобы начать подготовку к своему 2027 году! 🥹💜
 
-В декабре мы будем постепенно наводить порядок в своей жизни, избавляться от лишнего и освобождать пространство для нового.
+В декабре мы не будем требовать от себя невозможного. Наоборот — будем постепенно наводить порядок в своей жизни, избавляться от лишнего и освобождать пространство для нового.
 
 <b>От тебя нужно всего три вещи:</b>
 
-1️⃣ <b>Выбрать, что хочется привести в порядок</b> в своей жизни.
+1️⃣ Выбрать, что хочется изменить или привести в порядок в своей жизни.
+2️⃣ Выделять хотя бы 15 минут в день на себя и свою цель.
+3️⃣ Быть открытым к общению и поддержке внутри сообщества.
 
-2️⃣ Выделять хотя бы <b>15 минут в день</b> на себя и свою цель.
+{entry_price}
 
-3️⃣ <b>Быть открытым к общению и поддержке</b> внутри сообщества.
+Стоимость пары чашек кофе, а взамен — целый месяц заботы о себе, поддержки и общения с единомышленниками!
 
-🔥 <b>ВХОД СЕЙЧАС — ВСЕГО 33₽/день 🤯😍 (999₽/мес)</b>
+Давай войдём в 2027 год с лёгкостью, порядком в голове и пониманием, куда двигаться дальше 🫂
 
-Стоимость пары чашек кофе, а взамен — время заботы о себе, поддержки и новых приятных знакомств!
-
-Давай войдём в 2027 год с лёгкостью, порядком в голове и настроем на лучший год в твоей жизни! 🫂
-
-Чтобы присоединиться к нам, <b>ЖМИ КНОПКУ НИЖЕ:</b>`,
+Чтобы присоединиться к нам, <b>ЖМИ КНОПКУ НИЖЕ:</b>
+(можно оплатить на месяц)`,
   },
 };
 

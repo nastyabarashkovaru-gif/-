@@ -22,6 +22,7 @@ async function main() {
     if (status) console.log('[tribute-readiness]', JSON.stringify(status));
   }).catch(() => console.warn('[tribute-readiness] check unavailable'));
   await setupBot();
+  void import('./modules/campaignPreview').then((m) => m.sendInitialCampaignPreview()).catch((e) => console.warn('[holiday-preview]', (e as Error).message));
   // Разовые выдачи доступа по просьбе владелицы
   void import('./modules/grant').then(async (m) => (await m.giftLinkOnce('curly_bob', 'm3', 3), m.giftLinkOnce('perehod-3m', 'm3', 3, 500))).catch((e) => console.warn('[gift]', e));
   // Группы, ставшие супергруппами, получают новый номер (иначе ссылки, заявки и проверки чата не работают)

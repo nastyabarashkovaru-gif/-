@@ -1,4 +1,4 @@
-import { addDays, localDate, startOfLocalDay, dayDeadline, addMonths, type ISODate } from '@thirty/domain';
+import { addDays, localDate, startOfLocalDay, dayDeadline, addMonths, daysBetween, humanDate, type ISODate } from '@thirty/domain';
 import type { Prisma, Promo } from '@prisma/client';
 import { randomInt } from 'node:crypto';
 import { clock } from '../clock';
@@ -6,7 +6,7 @@ import { prisma } from '../db';
 import { badRequest, conflict, notFound } from '../http';
 import { getSetting } from '../settings';
 import { track } from './analytics';
-import { DECEMBER_SALES_OPEN, DECEMBER_STARTS, JANUARY_FIRST_START, JANUARY_START } from './decemberCampaign';
+import { campaignPeriod, campaignPromoDates, campaignSalesWindow } from './decemberCampaign';
 
 /**
  * Промокоды возвращают первоначальные акционные цены: открывают окно цены (PriceOffer kind=promo)
@@ -35,9 +35,8 @@ export const MARKETING_START_MOVED: Record<string, ISODate> = { '2026-11-23': '2
 export const MARKETING_START_CLOSED: Record<string, string> = { '2026-11-19': '2026-11-19T16:18:00Z' };
 
 export function nextMarketingStart(today: ISODate, at: Date = clock.now()): ISODate {
-  if (today >= DECEMBER_SALES_OPEN && today <= JANUARY_START) {
-    return DECEMBER_STARTS.find((start) => start >= today) ?? (today <= JANUARY_FIRST_START ? JANUARY_FIRST_START : JANUARY_START);
-  }
+  const seasonal = campaignSalesWindow(today);
+  if (seasonal) return seasonal.start;
   if (today <= MARKETING_START_ANCHOR && !Object.values(MARKETING_START_MOVED).some((d) => d < MARKETING_START_ANCHOR)) return MARKETING_START_ANCHOR;
   const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${MARKETING_START_ANCHOR}T00:00:00Z`)) / 86_400_000);
   const k0 = Math.max(0, Math.floor(days / MARKETING_START_EVERY) - 1);
@@ -64,12 +63,22 @@ export function daysLeftText(n: number) {
   return `ЧЕРЕЗ ${n} ${w}`;
 }
 
+export function salesMessageVars(today: ISODate, at: Date) {
+  const window = campaignSalesWindow(today);
+  const start = window?.start ?? nextMarketingStart(today, at);
+  return { start_date: humanDate(start).toUpperCase(), days_left: daysLeftText(daysBetween(today, window?.closesOn ?? start)) };
+}
+
 /** Окно действия промокода, в которое попадает момент now; null — сейчас не действует */
 export async function promoWindow(p: Promo, now = clock.now()): Promise<{ from: Date; to: Date } | null> {
   if (!p.active) return null;
   if (p.window === 'flow_start') {
     const tz = await getSetting('flow.timezone');
     const today = localDate(now, tz);
+    if (p.code === 'СТАРТ' && campaignPeriod(today) !== 'standard') {
+      const dates = campaignPromoDates(today);
+      return dates ? { from: startOfLocalDay(dates.from, tz), to: dayDeadline(dates.through, tz) } : null;
+    }
     const start = nextMarketingStart(today, now);
     const from = startOfLocalDay(addDays(start, -p.daysBefore), tz);
     const to = dayDeadline(addDays(start, p.daysAfter), tz);
