@@ -8,7 +8,7 @@ import { priceVars } from '../jobs/chains';
 import { sendTemplate } from './bot';
 import { payUrl, tributeUrl } from './botPay';
 import { CAMPAIGN_PREVIEW_DATES, campaignPeriod, type CampaignPeriod } from './decemberCampaign';
-import { HOLIDAY_BROADCASTS, holidayKey } from './holidayBroadcasts';
+import { HOLIDAY_BROADCAST_TEMPLATES } from './holidayBroadcasts';
 import { DECEMBER_CHALLENGE_BROADCASTS } from './decemberChallengeBroadcast';
 
 const MOSCOW = 'Europe/Moscow';
@@ -34,7 +34,7 @@ export async function sendCampaignPreview(period: CampaignPeriod, group: 'person
   const steps = group === 'december_challenge'
     ? DECEMBER_CHALLENGE_BROADCASTS.map(({ key, scheduledAt }) => ({ key, at: new Date(scheduledAt) }))
     : group === 'broadcasts'
-    ? HOLIDAY_BROADCASTS.flatMap((message) => [holidayKey(message.day), ...(message.greeting ? [holidayKey(message.day) + '_greeting'] : [])].map((key) => ({ key, at: previewTime(message.day) })))
+    ? HOLIDAY_BROADCAST_TEMPLATES.map(({ key, day }) => ({ key, at: previewTime(day) }))
     : [
       'welcome', 'how_to_join', 'tariffs_pick', 'pay_retry', ...PERSONAL,
       ...(period === 'december' || period === 'standard' ? CALENDAR : []),

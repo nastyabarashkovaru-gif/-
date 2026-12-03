@@ -7,6 +7,7 @@ import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
 import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
+import { HOLIDAY_BROADCAST_TEMPLATES } from '../src/modules/holidayBroadcasts';
 import { hashPassword } from '../src/auth/admin';
 import { decideStoryRequest } from '../src/modules/stories';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
@@ -166,10 +167,26 @@ it('праздничная рассылка соблюдает своё врем
   await runHolidayBroadcasts();
   await runHolidayBroadcasts();
   expect(calls.map((c) => c.body.chat_id)).toEqual([350, 351]);
-  expect(calls[0].body.caption).toContain('ЗАКРОЕТСЯ ДОСТУП');
+  expect(calls[0].body.caption).toContain('ЗАКРОЕТСЯ ВХОД');
   expect(calls[0].body.reply_markup.inline_keyboard[0][0].callback_data).toMatch(/^choose_tariff:/);
   expect(calls[1].body.caption).toContain('С НАСТУПАЮЩИМ 2027 ГОДОМ');
-  expect(calls[1].body.reply_markup).toBeUndefined();
+  expect(calls[1].body.reply_markup.inline_keyboard[0][0]).toMatchObject({
+    text: 'Открыть сообщество 💜', web_app: { url: expect.stringMatching(/_club$/) },
+  });
+});
+
+it('переоформляет сохранённые рассылки, включая поздравления без кнопки', async () => {
+  const key = 'holiday_2027-01-07_greeting';
+  await prisma.setting.delete({ where: { key: 'maintenance.holidayBroadcastCardsV1' } });
+  await prisma.botMessageTemplate.update({ where: { key }, data: { imageUrl: null, text: 'Прежнее поздравление', buttons: [] } });
+  await seedTemplates();
+  const template = await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key } });
+  expect(template.text).toContain('<b>Жми кнопку и заходи в наше сообщество!</b>');
+  expect(template.imageUrl).toContain('/img/holiday-broadcasts/2027-01-07-greeting.jpg');
+  expect(template.buttons).toEqual([{ text: 'Открыть сообщество 💜', screen: 'club' }]);
+  await prisma.botMessageTemplate.update({ where: { key }, data: { title: 'Правка в админке' } });
+  await seedTemplates();
+  expect((await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key } })).title).toBe('Правка в админке');
 });
 
 it('анонс челленджа получают и покупатели, дожим — после утверждения и только получателям анонса', async () => {
@@ -243,7 +260,25 @@ it('владелица может отправить себе выбранный
   expect(sent().some((text) => text.includes('у тебя будет доступ к коммьюнити'))).toBe(false);
   expect(sent().some((text) => text.includes('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'))).toBe(true);
   expect(sent().some((text) => text.includes('ТВОЯ СКИДКА СКОРО СГОРИТ'))).toBe(true);
+  const beforeBroadcasts = calls.length;
   expect((await preview('broadcasts')).json()).toEqual({ sent: 17, skipped: 0, failed: 0 });
+  const broadcasts = calls.slice(beforeBroadcasts);
+  expect(broadcasts).toHaveLength(HOLIDAY_BROADCAST_TEMPLATES.length);
+  expect(new Set(broadcasts.map(({ body }) => body.photo)).size).toBe(17);
+  for (const [index, template] of HOLIDAY_BROADCAST_TEMPLATES.entries()) {
+    const { method, body } = broadcasts[index];
+    expect(method).toBe('sendPhoto');
+    expect(body.photo).toBe(template.imageUrl.replace('{public_url}', config.PUBLIC_URL));
+    expect(body.caption).toMatch(/👇🏼 <b>Жми кнопку[^<]+<\/b>$/);
+    expect(body.reply_markup.inline_keyboard.flat()).toHaveLength(1);
+    const button = body.reply_markup.inline_keyboard[0][0];
+    if (template.isMarketing) expect(button.callback_data).toMatch(/^choose_tariff:/);
+    else expect(button.web_app.url).toMatch(/_club$/);
+  }
+  expect(broadcasts[0].body.caption).toContain('двигаться вместе всегда быстрее и легче');
+  expect(broadcasts[1].body.caption).toContain('всего 999 ₽ в месяц');
+  expect(broadcasts[1].body.caption).toContain('станешь таким.\n\nА если');
+  expect(broadcasts.find(({ body }) => body.photo.endsWith('/2027-01-07.jpg'))?.body.caption).toMatch(/^<b>С Рождеством тебя!<\/b>/);
   expect((await preview('december_challenge')).json()).toEqual({ sent: 4, skipped: 0, failed: 0 });
   expect(sent().some((text) => text.includes('Сегодня стартуем!'))).toBe(true);
   const templates = await app.inject({ method: 'GET', url: '/admin-api/bot/templates', cookies });
