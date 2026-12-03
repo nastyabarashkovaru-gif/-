@@ -11,7 +11,7 @@ import { CAMPAIGN_PREVIEW_DATES, campaignPeriod, type CampaignPeriod } from './d
 import { HOLIDAY_BROADCASTS, holidayKey } from './holidayBroadcasts';
 
 const MOSCOW = 'Europe/Moscow';
-const OWNER = 'barashkova_a';
+const OWNER = 'bar_barash';
 const PERSONAL = ['chain_02', 'chain_03', 'chain_04', 'chain_05', 'chain_06', 'chain_07', 'chain_08', 'chain_12', 'chain_13', 'chain_14'];
 const CALENDAR = ['chain_10', 'chain_11', 'chain_15'];
 
@@ -20,7 +20,7 @@ export async function sendCampaignPreview(period: CampaignPeriod, group: 'person
     where: { username: { equals: OWNER, mode: 'insensitive' }, deletedAt: null, botBlocked: false, allowsWrite: true },
     orderBy: { createdAt: 'asc' }, select: { id: true },
   });
-  if (!user) throw badRequest('preview_owner_not_available', 'Открой бот «30 дней» с аккаунта @barashkova_a и нажми /start');
+  if (!user) throw badRequest('preview_owner_not_available', `Открой бот «30 дней» с аккаунта @${OWNER} и нажми /start`);
 
   const base = config.PUBLIC_URL.replace(/\/$/, '');
   const vars = {
@@ -51,7 +51,7 @@ export async function sendCampaignPreview(period: CampaignPeriod, group: 'person
 export async function sendInitialCampaignPreview() {
   if (config.NODE_ENV !== 'production' || config.DEMO_MODE) return;
   const period = campaignPeriod(localDate(clock.now(), MOSCOW));
-  const key = 'maintenance.holidayCampaignOwnerPreview2026';
+  const key = `maintenance.holidayCampaignOwnerPreview2026:${OWNER}`;
   if (period === 'standard' || await prisma.setting.findUnique({ where: { key } })) return;
   const result = await sendCampaignPreview(period, 'personal', key);
   await prisma.setting.upsert({ where: { key }, create: { key, value: result }, update: { value: result } });

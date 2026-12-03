@@ -142,7 +142,8 @@ it('владелица может отправить себе выбранный
   await start(353);
   await start(354);
   await buy(353);
-  await prisma.user.update({ where: { id: 353n }, data: { username: 'barashkova_a', allowsWrite: true, marketingOptIn: false } });
+  await prisma.user.update({ where: { id: 353n }, data: { username: 'bar_barash', allowsWrite: true, marketingOptIn: false } });
+  await prisma.user.update({ where: { id: 354n }, data: { username: 'barashkova_a' } });
   const before = await prisma.subscription.findFirstOrThrow({ where: { userId: 353n } });
   const password = 'local-test-password';
   await prisma.adminUser.create({ data: { login: 'owner-preview', role: 'owner', passwordHash: await hashPassword(password) } });
