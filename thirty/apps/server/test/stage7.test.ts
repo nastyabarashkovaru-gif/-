@@ -276,6 +276,9 @@ it('владелица может отправить себе выбранный
     else expect(button.web_app.url).toMatch(/_club$/);
   }
   expect(broadcasts[0].body.caption).toContain('двигаться вместе всегда быстрее и легче');
+  expect(broadcasts[1].body.caption).toContain('спящие особы');
+  expect(broadcasts.every(({ body }) => !body.caption.includes('спящие совы'))).toBe(true);
+  expect(broadcasts[2].body.photo).toMatch(/2026-12-27\.jpg\?v=3$/);
   expect(broadcasts[1].body.caption).toContain('всего 999 ₽ в месяц');
   expect(broadcasts[1].body.caption).toContain('станешь таким.\n\nА если');
   expect(broadcasts.find(({ body }) => body.photo.endsWith('/2027-01-07.jpg?v=2'))?.body.caption).toMatch(/^<b>С Рождеством тебя!<\/b>/);
