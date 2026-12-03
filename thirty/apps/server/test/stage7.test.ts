@@ -277,6 +277,8 @@ it('владелица может отправить себе выбранный
   }
   expect(broadcasts[0].body.caption).toContain('двигаться вместе всегда быстрее и легче');
   expect(broadcasts[1].body.caption).toContain('спящие особы');
+  expect(broadcasts[1].body.caption).toContain('<b>ты и сам начнёшь расти!</b> 😍');
+  expect(broadcasts.every(({ body }) => !body.caption.includes('ты и сам начнёшь расти.'))).toBe(true);
   expect(broadcasts.every(({ body }) => !body.caption.includes('спящие совы'))).toBe(true);
   expect(broadcasts[2].body.photo).toMatch(/2026-12-27\.jpg\?v=3$/);
   expect(broadcasts[1].body.caption).toContain('всего 999 ₽ в месяц');
