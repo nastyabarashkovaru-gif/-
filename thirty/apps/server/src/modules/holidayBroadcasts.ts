@@ -1,20 +1,26 @@
 import type { ISODate } from '@thirty/domain';
 
-type Broadcast = { day: ISODate; title: string; text: string; button: string; greeting?: string };
+type Broadcast = { day: ISODate; title: string; text: string; button: string; greeting?: string; inviteEmoji?: string };
 const priceTable = '1 месяц: {r1} ₽ → <b>{p1} ₽</b>\n3 месяца: {r3} ₽ → <b>{p3} ₽</b>\n6 месяцев: {r6} ₽ → <b>{p6} ₽</b>';
 
 export const HOLIDAY_BROADCASTS: Broadcast[] = [
   {
-    day: '2026-12-25', title: 'Подарок себе', button: 'Забрать подарок 🎁',
-    text: `<b>Только не покупай себе это на Новый год…</b> 🙈
+    day: '2026-12-25', title: 'Подарок себе', button: 'Забрать подарок 🎁', inviteEmoji: '😍👇🏼',
+    text: `<b>Помнишь меня?)</b> я тут по делу.
 
-Очередную безделушку с ВБ, которая через месяц будет валяться в шкафу 😂
+Знаю, как хочется получить наконец все от 2027 года, что давно хочется! И я даю тебе повод это сделать!
 
-А что, если подарить себе новые знакомства, новое окружение и возможность сделать 2027 год лучшим годом своей жизни?
+👉🏼 <b>Какой темп году задашь, так его и проведешь.</b>
+И я предлагаю начать год интересно, ярко и в окружении новых потрясающих людей!
 
-<b>Уже 1 января</b> мы открываем доступ к нашему комьюнити, новым материалам и гиду по составлению целей на год!
+Пока все будут спать в салатах, мы внутри нашего коммьюнити незаметно будем выстраивать фундамент, который даст <b>буст всему оставшемуся году</b>)
 
-{promo_line}`,
+И я приглашаю тебя сделать это с нами! 😍🔥
+
+🎁 <b>СТАРТ УЖЕ 1 ЯНВАРЯ!
+ВХОД ЗАКРОЕТСЯ {days_left}</b>
+
+И <b>сразу после покупки</b> ты уже получаешь доступ к комьюнити, новым материалам и гиду по составлению целей на год! Заходи, у нас мощно и полезно!`,
   },
   {
     day: '2026-12-26', title: 'Новогодний подарок', button: 'Открыть подарок 🎁',
@@ -192,7 +198,7 @@ export const HOLIDAY_BROADCASTS: Broadcast[] = [
 
 export function holidayPromoLine(day: ISODate) {
   switch (day) {
-    case '2026-12-25': case '2026-12-27': return day === '2026-12-27' ? 'Забирай праздничную скидку по промокоду <b>СТАРТ</b> и вступай к нам!' : '🎁 Забирай праздничную скидку по промокоду <b>СТАРТ</b>!';
+    case '2026-12-27': return 'Забирай праздничную скидку по промокоду <b>СТАРТ</b> и вступай к нам!';
     case '2026-12-26': return 'В честь наступающего я вернула твою скидку на вступление в наше сообщество!\n🔥 <b>ВСЕГО {p1} ₽ вместо {r1} ₽ за месяц!</b>';
     case '2027-01-01': return '🎁 В честь Нового года возвращаем тебе скидку по промокоду <b>СТАРТ</b> — всего {p1} ₽/мес.';
     case '2027-01-10': return `По промокоду <b>СТАРТ</b>:\n${priceTable}`;
@@ -209,12 +215,12 @@ const environmentClosing = `<b>И помни:</b> если вокруг тебя
 А если поместить себя в среду, где все работают каждый день и ты это видишь, то <b>ты и сам начнёшь расти!</b> 😍`;
 
 export const HOLIDAY_BROADCAST_TEMPLATES = HOLIDAY_BROADCASTS.flatMap((message, index) => {
-  const { day, title, text, greeting, button } = message;
+  const { day, title, text, greeting, button, inviteEmoji = '👇🏼' } = message;
   const key = holidayKey(day);
   const together = index % 2 === 0;
   const closing = together ? togetherClosing : environmentClosing;
   const invite = together
-    ? '👇🏼 <b>Жми кнопку и попадай к нам!</b>'
+    ? `${inviteEmoji} <b>Жми кнопку и попадай к нам!</b>`
     : '<b>Сейчас эта среда стоит всего {p1} ₽ в месяц.</b> И поверь, она того стоит.\n\n👇🏼 <b>Жми кнопку ниже и заходи к нам!</b>';
   const publicTemplate = {
     day, key, title: `${day} · ${title}`, text: `${text}\n\n${closing}\n\n${invite}`,

@@ -189,6 +189,18 @@ it('переоформляет сохранённые рассылки, вклю
   expect((await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key } })).title).toBe('Правка в админке');
 });
 
+it('заменяет текст 25 декабря в сохранённой рассылке', async () => {
+  const key = 'holiday_2026-12-25';
+  await prisma.setting.delete({ where: { key: 'maintenance.december25BroadcastCopyV1' } });
+  const old = await prisma.botMessageTemplate.update({ where: { key }, data: { text: 'Прежний текст' } });
+  await seedTemplates();
+  const updated = await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key } });
+  expect(updated.text).toContain('Помнишь меня?)');
+  expect(updated.text).toContain('ВХОД ЗАКРОЕТСЯ {days_left}');
+  expect(updated.imageUrl).toBe(old.imageUrl);
+  expect(updated.buttons).toEqual(old.buttons);
+});
+
 it('анонс челленджа получают и покупатели, дожим — после утверждения и только получателям анонса', async () => {
   clock.set('2026-08-20T09:00:00Z');
   for (const id of [356, 357, 358]) await start(id);
@@ -276,6 +288,9 @@ it('владелица может отправить себе выбранный
     else expect(button.web_app.url).toMatch(/_club$/);
   }
   expect(broadcasts[0].body.caption).toContain('двигаться вместе всегда быстрее и легче');
+  expect(broadcasts[0].body.caption).toContain('<b>Помнишь меня?)</b> я тут по делу.');
+  expect(broadcasts[0].body.caption).toContain('ВХОД ЗАКРОЕТСЯ ЧЕРЕЗ 6 ДНЕЙ');
+  expect(broadcasts[0].body.caption).toMatch(/😍👇🏼 <b>Жми кнопку и попадай к нам!<\/b>$/);
   expect(broadcasts[1].body.caption).toContain('спящие особы');
   expect(broadcasts[1].body.caption).toContain('<b>ты и сам начнёшь расти!</b> 😍');
   expect(broadcasts.every(({ body }) => !body.caption.includes('ты и сам начнёшь расти.'))).toBe(true);

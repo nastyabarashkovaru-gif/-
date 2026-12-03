@@ -22,15 +22,21 @@ export async function seedTemplates() {
   }
   const holidayCardsRevision = 'maintenance.holidayBroadcastCardsV1';
   const refreshHolidayCards = !(await prisma.setting.findUnique({ where: { key: holidayCardsRevision } }));
+  const december25Revision = 'maintenance.december25BroadcastCopyV1';
+  const refreshDecember25 = !(await prisma.setting.findUnique({ where: { key: december25Revision } }));
   for (const { day: _day, key, ...content } of HOLIDAY_BROADCAST_TEMPLATES) {
+    const update = refreshHolidayCards ? content : refreshDecember25 && key === 'holiday_2026-12-25' ? { text: content.text } : {};
     await prisma.botMessageTemplate.upsert({
       where: { key },
-      update: refreshHolidayCards ? content : {},
+      update,
       create: { key, ...content, enabled: true, approved: true, capHours: 0 },
     });
   }
   if (refreshHolidayCards) {
     await prisma.setting.upsert({ where: { key: holidayCardsRevision }, create: { key: holidayCardsRevision, value: true }, update: {} });
+  }
+  if (refreshDecember25) {
+    await prisma.setting.upsert({ where: { key: december25Revision }, create: { key: december25Revision, value: true }, update: {} });
   }
   for (const { key, title, text, imageUrl, approved } of DECEMBER_CHALLENGE_BROADCASTS) {
     await prisma.botMessageTemplate.upsert({ where: { key }, update: {}, create: {
