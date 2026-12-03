@@ -182,7 +182,7 @@ it('переоформляет сохранённые рассылки, вклю
   await seedTemplates();
   const template = await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key } });
   expect(template.text).toContain('<b>Жми кнопку и заходи в наше сообщество!</b>');
-  expect(template.imageUrl).toContain('/img/holiday-broadcasts/2027-01-07-greeting.jpg');
+  expect(template.imageUrl).toContain('/img/holiday-broadcasts/2027-01-07-greeting.jpg?v=2');
   expect(template.buttons).toEqual([{ text: 'Открыть сообщество 💜', screen: 'club' }]);
   await prisma.botMessageTemplate.update({ where: { key }, data: { title: 'Правка в админке' } });
   await seedTemplates();
@@ -278,7 +278,7 @@ it('владелица может отправить себе выбранный
   expect(broadcasts[0].body.caption).toContain('двигаться вместе всегда быстрее и легче');
   expect(broadcasts[1].body.caption).toContain('всего 999 ₽ в месяц');
   expect(broadcasts[1].body.caption).toContain('станешь таким.\n\nА если');
-  expect(broadcasts.find(({ body }) => body.photo.endsWith('/2027-01-07.jpg'))?.body.caption).toMatch(/^<b>С Рождеством тебя!<\/b>/);
+  expect(broadcasts.find(({ body }) => body.photo.endsWith('/2027-01-07.jpg?v=2'))?.body.caption).toMatch(/^<b>С Рождеством тебя!<\/b>/);
   expect((await preview('december_challenge')).json()).toEqual({ sent: 4, skipped: 0, failed: 0 });
   expect(sent().some((text) => text.includes('Сегодня стартуем!'))).toBe(true);
   const templates = await app.inject({ method: 'GET', url: '/admin-api/bot/templates', cookies });
