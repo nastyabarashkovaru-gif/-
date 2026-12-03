@@ -8,7 +8,7 @@ import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TE
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
 import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
-import { holidayPromoLine, HOLIDAY_BROADCASTS, holidayKey } from './holidayBroadcasts';
+import { holidayPromoLine, HOLIDAY_BROADCAST_TEMPLATES } from './holidayBroadcasts';
 import { config } from '../config';
 import { setNotifier } from './notify';
 import { track } from './analytics';
@@ -20,20 +20,17 @@ export async function seedTemplates() {
   for (const t of DEFAULT_TEMPLATES) {
     await prisma.botMessageTemplate.upsert({ where: { key: t.key }, create: { ...t, approved: false }, update: {} });
   }
-  for (const message of HOLIDAY_BROADCASTS) {
-    const key = holidayKey(message.day);
-    const imageUrl = message.artwork ? `{public_url}/img/holiday-${message.artwork}.jpg` : null;
-    await prisma.botMessageTemplate.upsert({ where: { key }, update: {}, create: {
-      key, title: `${message.day} · ${message.title}`, text: message.text, imageUrl,
-      buttons: [{ text: message.button, callback: 'choose_tariff' }], enabled: true, isMarketing: true, approved: true, capHours: 0,
-    } });
-    if (message.greeting) {
-      const greetingKey = `${key}_greeting`;
-      await prisma.botMessageTemplate.upsert({ where: { key: greetingKey }, update: {}, create: {
-        key: greetingKey, title: `${message.day} · поздравление участникам`, text: message.greeting, imageUrl,
-        buttons: [], enabled: true, isMarketing: false, approved: true, capHours: 0,
-      } });
-    }
+  const holidayCardsRevision = 'maintenance.holidayBroadcastCardsV1';
+  const refreshHolidayCards = !(await prisma.setting.findUnique({ where: { key: holidayCardsRevision } }));
+  for (const { day: _day, key, ...content } of HOLIDAY_BROADCAST_TEMPLATES) {
+    await prisma.botMessageTemplate.upsert({
+      where: { key },
+      update: refreshHolidayCards ? content : {},
+      create: { key, ...content, enabled: true, approved: true, capHours: 0 },
+    });
+  }
+  if (refreshHolidayCards) {
+    await prisma.setting.upsert({ where: { key: holidayCardsRevision }, create: { key: holidayCardsRevision, value: true }, update: {} });
   }
   for (const { key, title, text, imageUrl, approved } of DECEMBER_CHALLENGE_BROADCASTS) {
     await prisma.botMessageTemplate.upsert({ where: { key }, update: {}, create: {
@@ -598,6 +595,8 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
       newYearJoin ? NEW_YEAR_JOIN_BUTTONS
         : config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
+    const holidayBroadcast = HOLIDAY_BROADCAST_TEMPLATES.find((message) => message.key === key);
+    const keepTariffCallback = Boolean(holidayBroadcast) || DECEMBER_CHALLENGE_BROADCASTS.some((message) => message.key === key);
     let tributeButtonAdded = false;
     const inlineButtons = appAccessOnly ? [openAppButton('Открыть приложение')]
       : tributeTariffs ? [{ text: 'ХОЧУ ОПЛАТИТЬ 🔥', url: tributeCheckout }] : templateButtons
@@ -613,8 +612,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
           b.url === LEGACY_TRIBUTE_CHECKOUT_URL ||
           b.url.startsWith(`${config.PUBLIC_URL.replace(/\/$/, '')}/pay/new/`)
         );
-        const challengeTariffButton = b.callback === 'choose_tariff' && DECEMBER_CHALLENGE_BROADCASTS.some((message) => message.key === key);
-        if (config.BOT_TRIBUTE_ONLY && !challengeTariffButton && (joinsClub || paymentLink)) {
+        if (config.BOT_TRIBUTE_ONLY && !(keepTariffCallback && b.callback === 'choose_tariff') && (joinsClub || paymentLink)) {
           if (tributeButtonAdded) return null;
           tributeButtonAdded = true;
           return { text: 'ОПЛАТИТЬ😍', url: tributeCheckout };
@@ -647,7 +645,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       ? '🔥 <b>ВХОД СЕЙЧАС - ВСЕГО 33р/день ({p1}р/мес)</b> 🤯😍'
       : '🔥 <b>ВХОД СЕЙЧАС — ВСЕГО 33/день ({p1}₽ /мес)</b> 🤯 😍';
     const holidayText = holidayFollowup(period, key);
-    const promoDay = HOLIDAY_BROADCASTS.find((message) => holidayKey(message.day) === key)?.day;
+    const promoDay = holidayBroadcast?.isMarketing ? holidayBroadcast.day : undefined;
     const rawText = (appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || holidayText || tpl.text)
       .replace('{entry_price}', entryPrice)
       .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
