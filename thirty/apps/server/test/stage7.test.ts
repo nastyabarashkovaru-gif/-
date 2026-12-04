@@ -8,7 +8,7 @@ import { TOGETHER_LINE } from '../src/modules/templates';
 import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
-import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_LATE_ANNOUNCEMENT_KEY, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
 import { HOLIDAY_BROADCAST_TEMPLATES } from '../src/modules/holidayBroadcasts';
 import { sendCampaignPreview } from '../src/modules/campaignPreview';
 import { hashPassword } from '../src/auth/admin';
@@ -283,7 +283,7 @@ it('анонс челленджа получают и покупатели, до
   expect(sent().every((text) => text.includes('А что ты хочешь оставить в 2026?'))).toBe(true);
 });
 
-it('через сутки отправляет анонс после первого входа, включая покупателей, до конца 7 декабря', async () => {
+it('через сутки отправляет анонс после первого входа, меняет его с 8 декабря и выключает после 14 декабря', async () => {
   clock.set('2026-12-03T09:00:00Z');
   await start(370);
   clock.set('2026-12-04T09:00:00Z');
@@ -325,6 +325,29 @@ it('через сутки отправляет анонс после перво�
   expect(calls[1].body.text).toContain('СТАРТ СЕГОДНЯ!');
   calls = [];
   clock.set('2026-12-07T21:00:00Z');
+  await runDecemberChallengeBroadcast();
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ body }) => body.chat_id)).toEqual([376, 376]);
+  expect(calls[0].body.photo).toMatch(/challenge-prep-2027\.jpg$/);
+  expect(calls[1].body.text).toContain('<b>СЕЙЧАС</b> в клубе стартует тематический челлендж:');
+  expect(calls[1].body.text).toContain('<b>ТЫ ЕЩЕ УСПЕЕШЬ ПОПАСТЬ!</b>');
+  expect(calls[1].body.reply_markup.inline_keyboard[0][0]).toMatchObject({
+    text: 'ХОЧУ ВСТУПИТЬ!', callback_data: expect.stringMatching(/^choose_tariff:/),
+  });
+  expect(await prisma.botMessageLog.findUnique({
+    where: { dedupeKey: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) + '376' },
+  })).toMatchObject({ templateKey: DECEMBER_LATE_ANNOUNCEMENT_KEY, status: 'sent' });
+
+  clock.set('2026-12-13T09:00:00Z');
+  await start(377);
+  clock.set('2026-12-13T21:00:00Z');
+  await start(378);
+  calls = [];
+  clock.set('2026-12-14T09:00:00Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ body }) => body.chat_id)).toEqual([377, 377]);
+  calls = [];
+  clock.set('2026-12-14T21:00:00Z');
   await runDecemberChallengeBroadcast();
   expect(calls).toHaveLength(0);
 });
@@ -379,11 +402,15 @@ it('владелица может отправить себе выбранный
   expect(broadcasts[1].body.caption).toContain('всего 999 ₽ в месяц');
   expect(broadcasts[1].body.caption).toContain('станешь таким.\n\nА если');
   expect(broadcasts.find(({ body }) => body.photo.endsWith('/2027-01-07.jpg?v=2'))?.body.caption).toMatch(/^<b>С Рождеством тебя!<\/b>/);
-  expect((await preview('december_challenge')).json()).toEqual({ sent: 4, skipped: 0, failed: 0 });
+  expect((await preview('december_challenge')).json()).toEqual({ sent: 5, skipped: 0, failed: 0 });
   expect(sent().some((text) => text.includes('Сегодня стартуем!'))).toBe(true);
+  expect(sent().some((text) => text.includes('ТЫ ЕЩЕ УСПЕЕШЬ ПОПАСТЬ!'))).toBe(true);
   const templates = await app.inject({ method: 'GET', url: '/admin-api/bot/templates', cookies });
   expect(templates.json().find((t: { key: string }) => t.key === DECEMBER_ANNOUNCEMENT_KEY)).toMatchObject({
     scheduledAt: '2026-12-03T17:35:00+03:00', stats: { sent: 0 },
+  });
+  expect(templates.json().find((t: { key: string }) => t.key === DECEMBER_LATE_ANNOUNCEMENT_KEY)).toMatchObject({
+    afterEntry: true, stats: { sent: 0 },
   });
   expect(calls.every((c) => c.body.chat_id === 353)).toBe(true);
   expect(await prisma.subscription.findUnique({ where: { id: before.id } })).toEqual(before);

@@ -6,7 +6,7 @@ import { prisma } from '../db';
 import { LIVE_STATUSES } from '../modules/billing';
 import { sendTemplate } from '../modules/bot';
 import { HOLIDAY_BROADCASTS, holidayKey, holidayBroadcastHour } from '../modules/holidayBroadcasts';
-import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_START_DAY, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_LAST_ANNOUNCEMENT_DAY, DECEMBER_CHALLENGE_START_DAY, DECEMBER_LATE_ANNOUNCEMENT_KEY, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
 import { priceVars } from './chains';
 
 const MOSCOW = 'Europe/Moscow';
@@ -21,8 +21,8 @@ const botAudience = {
 export async function runDecemberChallengeBroadcast(now = clock.now(), send = sendTemplate) {
   if (!config.HOLIDAY_BROADCASTS_ON || config.DEMO_MODE) return;
   const day = localDate(now, MOSCOW);
-  const message = DECEMBER_CHALLENGE_BROADCASTS.find(({ scheduledAt }) =>
-    scheduledAt.startsWith(day) && now.getTime() >= Date.parse(scheduledAt),
+  const message = DECEMBER_CHALLENGE_BROADCASTS.find(({ scheduledAt, afterEntry }) =>
+    !afterEntry && scheduledAt.startsWith(day) && now.getTime() >= Date.parse(scheduledAt),
   );
   if (message) {
     const requiredEvent = message.key === DECEMBER_ANNOUNCEMENT_KEY ? undefined : {
@@ -32,9 +32,10 @@ export async function runDecemberChallengeBroadcast(now = clock.now(), send = se
   }
 
   const enteredBy = new Date(now.getTime() - ANNOUNCEMENT_DELAY_MS);
-  if (enteredBy < NEW_JOINERS_FROM || day > DECEMBER_CHALLENGE_START_DAY) return;
+  if (enteredBy < NEW_JOINERS_FROM || day > DECEMBER_CHALLENGE_LAST_ANNOUNCEMENT_DAY) return;
+  const key = day > DECEMBER_CHALLENGE_START_DAY ? DECEMBER_LATE_ANNOUNCEMENT_KEY : DECEMBER_ANNOUNCEMENT_KEY;
   // The unique welcome:<id> log records the first /start. Later starts do not reset this delay.
-  await sendDecemberChallengeBatch(DECEMBER_ANNOUNCEMENT_KEY, send, {
+  await sendDecemberChallengeBatch(key, send, {
     templateKey: 'welcome', status: 'sent', dedupeKey: { startsWith: 'welcome:' },
     sentAt: { gte: NEW_JOINERS_FROM, lte: enteredBy },
   });

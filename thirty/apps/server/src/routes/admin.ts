@@ -795,16 +795,20 @@ export async function adminRoutes(app: FastifyInstance) {
       const stats = await prisma.botMessageLog.groupBy({ by: ['templateKey', 'status'], where: logScope, _count: { _all: true } });
       const clicks = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { ...logScope, clickedAt: { not: null } }, _count: { _all: true } });
       const conv = await prisma.botMessageLog.groupBy({ by: ['templateKey'], where: { ...logScope, convertedAt: { not: null } }, _count: { _all: true } });
-      return templates.map((t) => ({
-        ...t,
-        scheduledAt: DECEMBER_CHALLENGE_BROADCASTS.find(({ key }) => t.key === key)?.scheduledAt,
-        stats: {
-          sent: stats.find((s) => s.templateKey === t.key && s.status === 'sent')?._count._all ?? 0,
-          failed: stats.find((s) => s.templateKey === t.key && s.status === 'failed')?._count._all ?? 0,
-          clicks: clicks.find((s) => s.templateKey === t.key)?._count._all ?? 0,
-          conversions: conv.find((s) => s.templateKey === t.key)?._count._all ?? 0,
-        },
-      }));
+      return templates.map((t) => {
+        const campaign = DECEMBER_CHALLENGE_BROADCASTS.find(({ key }) => t.key === key);
+        return {
+          ...t,
+          scheduledAt: campaign?.scheduledAt,
+          afterEntry: campaign?.afterEntry,
+          stats: {
+            sent: stats.find((s) => s.templateKey === t.key && s.status === 'sent')?._count._all ?? 0,
+            failed: stats.find((s) => s.templateKey === t.key && s.status === 'failed')?._count._all ?? 0,
+            clicks: clicks.find((s) => s.templateKey === t.key)?._count._all ?? 0,
+            conversions: conv.find((s) => s.templateKey === t.key)?._count._all ?? 0,
+          },
+        };
+      });
     });
     r.patch<{ Params: { key: string } }>('/admin-api/bot/templates/:key', perm('bot'), async (req) => {
       const body = parse(
