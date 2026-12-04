@@ -9,7 +9,7 @@ import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
-import { DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_START_DAY, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
 import { holidayPromoLine, HOLIDAY_BROADCAST_TEMPLATES } from './holidayBroadcasts';
 import { config, staticMiniAppDir } from '../config';
 import { setNotifier } from './notify';
@@ -668,7 +668,11 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       : '🔥 <b>ВХОД СЕЙЧАС — ВСЕГО 33/день ({p1}₽ /мес)</b> 🤯 😍';
     const holidayText = holidayFollowup(period, key);
     const promoDay = holidayBroadcast?.isMarketing ? holidayBroadcast.day : undefined;
-    const rawText = (appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || holidayText || tpl.text)
+    const announcementToday = key === DECEMBER_ANNOUNCEMENT_KEY && localDate(previewAt ?? now, 'Europe/Moscow') === DECEMBER_CHALLENGE_START_DAY;
+    const templateText = announcementToday
+      ? tpl.text.replace('УЖЕ 7 ДЕКАБРЯ', 'СЕГОДНЯ, 7 ДЕКАБРЯ,').replace('СТАРТ УЖЕ В ПОНЕДЕЛЬНИК!', 'СТАРТ СЕГОДНЯ!')
+      : tpl.text;
+    const rawText = (appAccessOnly ? PAYMENT_CONFIRMED_APP_TEXT : tributeText || campaign?.text || holidayText || templateText)
       .replace('{entry_price}', entryPrice)
       .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
     const text = render(rawText, vars).replace(/\n{3,}/g, '\n\n').trim();

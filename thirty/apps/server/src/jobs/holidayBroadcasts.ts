@@ -6,11 +6,13 @@ import { prisma } from '../db';
 import { LIVE_STATUSES } from '../modules/billing';
 import { sendTemplate } from '../modules/bot';
 import { HOLIDAY_BROADCASTS, holidayKey, holidayBroadcastHour } from '../modules/holidayBroadcasts';
-import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
+import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_START_DAY, challengeBroadcastPrefix } from '../modules/decemberChallengeBroadcast';
 import { priceVars } from './chains';
 
 const MOSCOW = 'Europe/Moscow';
 const BATCH_SIZE = 70;
+const NEW_JOINERS_FROM = new Date('2026-12-04T00:00:00+03:00');
+const ANNOUNCEMENT_DELAY_MS = 24 * 60 * 60 * 1000;
 const botAudience = {
   deletedAt: null, botBlocked: false, allowsWrite: true,
   OR: [{ chainStartedAt: { not: null } }, { botLogs: { some: { templateKey: 'welcome' } } }],
@@ -22,30 +24,43 @@ export async function runDecemberChallengeBroadcast(now = clock.now(), send = se
   const message = DECEMBER_CHALLENGE_BROADCASTS.find(({ scheduledAt }) =>
     scheduledAt.startsWith(day) && now.getTime() >= Date.parse(scheduledAt),
   );
-  if (!message) return;
+  if (message) {
+    const requiredEvent = message.key === DECEMBER_ANNOUNCEMENT_KEY ? undefined : {
+      dedupeKey: { startsWith: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) }, status: 'sent',
+    };
+    await sendDecemberChallengeBatch(message.key, send, requiredEvent);
+  }
 
-  const template = await prisma.botMessageTemplate.findUnique({ where: { key: message.key }, select: { approved: true, enabled: true } });
+  const enteredBy = new Date(now.getTime() - ANNOUNCEMENT_DELAY_MS);
+  if (enteredBy < NEW_JOINERS_FROM || day > DECEMBER_CHALLENGE_START_DAY) return;
+  // The unique welcome:<id> log records the first /start. Later starts do not reset this delay.
+  await sendDecemberChallengeBatch(DECEMBER_ANNOUNCEMENT_KEY, send, {
+    templateKey: 'welcome', status: 'sent', dedupeKey: { startsWith: 'welcome:' },
+    sentAt: { gte: NEW_JOINERS_FROM, lte: enteredBy },
+  });
+}
+
+async function sendDecemberChallengeBatch(key: string, send: typeof sendTemplate, requiredEvent?: Prisma.BotMessageLogWhereInput) {
+  const template = await prisma.botMessageTemplate.findUnique({ where: { key }, select: { approved: true, enabled: true } });
   if (!template?.approved || !template.enabled) return;
 
-  const prefix = challengeBroadcastPrefix(message.key);
+  const prefix = challengeBroadcastPrefix(key);
   const audience: Prisma.UserWhereInput = {
     ...botAudience,
     marketingOptIn: true,
     botLogs: {
       none: { dedupeKey: { startsWith: prefix } },
-      ...(message.key === DECEMBER_ANNOUNCEMENT_KEY ? {} : {
-        some: { dedupeKey: { startsWith: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) }, status: 'sent' },
-      }),
+      some: requiredEvent,
     },
   };
   const users = await prisma.user.findMany({ where: audience, select: { id: true }, orderBy: { id: 'asc' }, take: BATCH_SIZE });
   if (!users.length) return;
   const counts = { sent: 0, skipped: 0, failed: 0 };
   for (const { id } of users) {
-    const outcome = await send(id, message.key, {}, prefix + id.toString());
+    const outcome = await send(id, key, {}, prefix + id.toString());
     counts[outcome]++;
   }
-  console.info('[december-challenge-broadcast]', message.key, JSON.stringify(counts));
+  console.info('[december-challenge-broadcast]', key, JSON.stringify(counts));
 }
 
 /** Рассылка по всем доступным пользователям бота, с отдельным поздравлением для действующих участниц. */

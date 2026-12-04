@@ -1,4 +1,5 @@
 export const DECEMBER_ANNOUNCEMENT_KEY = 'holiday_challenge_2027_announcement';
+export const DECEMBER_CHALLENGE_START_DAY = '2026-12-07';
 
 type ChallengeMessage = {
   key: string;
