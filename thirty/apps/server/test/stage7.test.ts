@@ -283,6 +283,52 @@ it('анонс челленджа получают и покупатели, до
   expect(sent().every((text) => text.includes('А что ты хочешь оставить в 2026?'))).toBe(true);
 });
 
+it('через сутки отправляет анонс после первого входа, включая покупателей, до конца 7 декабря', async () => {
+  clock.set('2026-12-03T09:00:00Z');
+  await start(370);
+  clock.set('2026-12-04T09:00:00Z');
+  for (const id of [370, 371, 372, 373, 374]) await start(id);
+  await buy(372);
+  await prisma.user.update({ where: { id: 373n }, data: { marketingOptIn: false } });
+  await prisma.botMessageLog.create({ data: {
+    userId: 374n, templateKey: DECEMBER_ANNOUNCEMENT_KEY,
+    dedupeKey: challengeBroadcastPrefix(DECEMBER_ANNOUNCEMENT_KEY) + '374', status: 'sent',
+  } });
+  clock.set('2026-12-04T19:00:00Z');
+  await start(371);
+  calls = [];
+
+  clock.set('2026-12-05T08:59:59Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls).toHaveLength(0);
+  clock.set('2026-12-05T09:00:00Z');
+  await runDecemberChallengeBroadcast();
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ method, body }) => [method, body.chat_id])).toEqual([
+    ['sendPhoto', 371], ['sendMessage', 371], ['sendPhoto', 372], ['sendMessage', 372],
+  ]);
+  expect(calls[0].body.photo).toMatch(/challenge-prep-2027\.jpg$/);
+  expect(calls[1].body.text).toContain('СТАРТ УЖЕ В ПОНЕДЕЛЬНИК!');
+  expect(calls[1].body.reply_markup.inline_keyboard[0][0]).toMatchObject({
+    text: 'ХОЧУ ВСТУПИТЬ!', callback_data: expect.stringMatching(/^choose_tariff:/),
+  });
+
+  clock.set('2026-12-06T09:00:00Z');
+  await start(375);
+  clock.set('2026-12-06T21:00:00Z');
+  await start(376);
+  calls = [];
+  clock.set('2026-12-07T09:00:00Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls.map(({ body }) => body.chat_id)).toEqual([375, 375]);
+  expect(calls[1].body.text).toContain('СЕГОДНЯ, 7 ДЕКАБРЯ,');
+  expect(calls[1].body.text).toContain('СТАРТ СЕГОДНЯ!');
+  calls = [];
+  clock.set('2026-12-07T21:00:00Z');
+  await runDecemberChallengeBroadcast();
+  expect(calls).toHaveLength(0);
+});
+
 it('владелица может отправить себе выбранный период и рассылки по базе без смены подписки', async () => {
   await start(353);
   await start(354);
