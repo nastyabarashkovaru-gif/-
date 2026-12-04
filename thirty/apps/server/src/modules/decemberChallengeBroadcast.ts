@@ -1,5 +1,7 @@
 export const DECEMBER_ANNOUNCEMENT_KEY = 'holiday_challenge_2027_announcement';
 export const DECEMBER_CHALLENGE_START_DAY = '2026-12-07';
+export const DECEMBER_CHALLENGE_LAST_ANNOUNCEMENT_DAY = '2026-12-14';
+export const DECEMBER_LATE_ANNOUNCEMENT_KEY = 'holiday_challenge_2027_late_announcement';
 
 type ChallengeMessage = {
   key: string;
@@ -8,16 +10,10 @@ type ChallengeMessage = {
   approved: boolean;
   text: string;
   imageUrl?: string;
+  afterEntry?: boolean;
 };
 
-export const DECEMBER_CHALLENGE_BROADCASTS: readonly ChallengeMessage[] = [
-  {
-    key: DECEMBER_ANNOUNCEMENT_KEY,
-    title: 'Анонс «21 день пересборки перед Новым годом»',
-    scheduledAt: '2026-12-03T17:35:00+03:00',
-    approved: true,
-    imageUrl: '{public_url}/img/challenge-prep-2027.jpg',
-    text: `Не разбудила?
+const opening = `Не разбудила?
 
 ‼️😍 <b>МЫ ЗАПУСКАЕМ ЧЕЛЛЕНДЖ-ПОДГОТОВКУ К 2027 ГОДУ!</b>
 
@@ -25,13 +21,8 @@ export const DECEMBER_CHALLENGE_BROADCASTS: readonly ChallengeMessage[] = [
 
 Конец года — время, чтобы <b>замедлиться, навести порядок в привычках и финансах</b>, отпустить все лишнее в 2026 и войти в новый 2027 год правильно! ✨
 
-👉🏼 Поэтому мы решили с нашим экспертом провести эксклюзивно для вас подготовку к 2027 году! 😍
-
-<b>УЖЕ 7 ДЕКАБРЯ</b> в клубе стартует новый тематический челлендж:
-<b>«21 день пересборки перед Новым годом🎄»</b>
-
-😍 <b>Что внутри:</b>
-— каждый день мини-задание: находим установки, которые держат твой денежный потолок, и учимся замечать привычные реакции на деньги
+👉🏼 Поэтому мы решили с нашим экспертом провести эксклюзивно для вас подготовку к 2027 году! 😍`;
+const details = `— каждый день мини-задание: находим установки, которые держат твой денежный потолок, и учимся замечать привычные реакции на деньги
 — манифестация как работа с мышлением и внутренним состоянием, а не просто «подумать о желаемом»
 — карта желаний на 2027 год - успеваем собрать до курантов 🎄
 — «очистка» перед Новым годом: разбираем, что забираем с собой, а что оставляем в уходящем году
@@ -39,17 +30,36 @@ export const DECEMBER_CHALLENGE_BROADCASTS: readonly ChallengeMessage[] = [
 — раз в неделю разбор ваших вопросов, чтобы никто не остался один на один с заданиями.
 
 <b>Кто ведёт</b> 👇🏼
-Джемма с 5 летним стажем в эзотерике: таро, ритуалистика, индивидуальные сеансы, работа с установками и мышлением. Данный челлендж Джемма проводила не раз, поэтому знает, какие вопросы возникают по ходу и как с ними работать.
+Джемма с 5 летним стажем в эзотерике: таро, ритуалистика, индивидуальные сеансы, работа с установками и мышлением. Данный челлендж Джемма проводила не раз, поэтому знает, какие вопросы возникают по ходу и как с ними работать.`;
+const results = `— проработаешь свои денежные установки и узнаешь, откуда они взялись;
+— научишься практикам, которые сможешь применять сама;
+— соберёшь карту желаний на 2027 год.`;
+const invitation = `‼️ <b>ЕСЛИ ТЫ ЕЩЕ НЕ С НАМИ, СКОРЕЕ ПРИСОЕДИНЯЙСЯ!</b>
+Открываем для тебя скидку на вход, ЖМИ НИЖЕ! 👇🏼`;
+const signOff = 'Зайди в новый 2027 с нами и правильно! 💜';
+const announcementImage = '{public_url}/img/challenge-prep-2027.jpg';
+
+export const DECEMBER_CHALLENGE_BROADCASTS: readonly ChallengeMessage[] = [
+  {
+    key: DECEMBER_ANNOUNCEMENT_KEY,
+    title: 'Анонс «21 день пересборки перед Новым годом»',
+    scheduledAt: '2026-12-03T17:35:00+03:00',
+    approved: true,
+    imageUrl: announcementImage,
+    text: `${opening}
+
+<b>УЖЕ 7 ДЕКАБРЯ</b> в клубе стартует новый тематический челлендж:
+<b>«21 день пересборки перед Новым годом🎄»</b>
+
+😍 <b>Что внутри:</b>
+${details}
 
 🔥 <b>С чем ты выйдешь через 21 день:</b>
-— проработаешь свои денежные установки и узнаешь, откуда они взялись;
-— научишься практикам, которые сможешь применять сама;
-— соберёшь карту желаний на 2027 год.
+${results}
 
-‼️ <b>ЕСЛИ ТЫ ЕЩЕ НЕ С НАМИ, СКОРЕЕ ПРИСОЕДИНЯЙСЯ!</b>
-Открываем для тебя скидку на вход, ЖМИ НИЖЕ! 👇🏼
+${invitation}
 
-🚀 <b>СТАРТ УЖЕ В ПОНЕДЕЛЬНИК!</b> Зайди в новый 2027 с нами и правильно! 💜`,
+🚀 <b>СТАРТ УЖЕ В ПОНЕДЕЛЬНИК!</b> ${signOff}`,
   },
   {
     key: 'holiday_challenge_2027_followup_1',
@@ -84,6 +94,33 @@ export const DECEMBER_CHALLENGE_BROADCASTS: readonly ChallengeMessage[] = [
 
 Если ты уже с нами, загляни в клуб. Если ещё нет — можно присоединиться сегодня 💜`,
   },
+  {
+    key: DECEMBER_LATE_ANNOUNCEMENT_KEY,
+    title: 'Анонс челленджа через сутки после входа',
+    scheduledAt: '2026-12-08T00:00:00+03:00',
+    approved: true,
+    imageUrl: announcementImage,
+    afterEntry: true,
+    text: `${opening}
+
+<b>СЕЙЧАС</b> в клубе стартует тематический челлендж:
+<b>«21 день пересборки перед Новым годом🎄»</b>
+
+<b>ТЫ ЕЩЕ УСПЕЕШЬ ПОПАСТЬ!</b>
+
+😍 <b>Что внутри:</b>
+
+${details}
+
+🔥 <b>С чем ты выйдешь через 21 день:</b>
+
+${results}
+
+${invitation}
+
+${signOff}`,
+  },
 ];
 
-export const challengeBroadcastPrefix = (key: string) => `holiday:december-challenge:${key}:`;
+export const challengeBroadcastPrefix = (key: string) =>
+  `holiday:december-challenge:${key === DECEMBER_LATE_ANNOUNCEMENT_KEY ? DECEMBER_ANNOUNCEMENT_KEY : key}:`;

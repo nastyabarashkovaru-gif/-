@@ -89,11 +89,11 @@ export function Bot({ canPreview }: { canPreview: boolean }) {
         <>
           {canPreview && <section className="card">
             <h2>Челлендж «21 день пересборки»</h2>
-            <p className="muted">Время московское. Дожимы получают участники, которым доставлен анонс.</p>
+            <p className="muted">Время московское. Анонс для новых пользователей уходит через сутки после первого входа до конца 14 декабря.</p>
             {rows.filter((t) => t.scheduledAt).sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt)).map((t) => (
               <details key={t.key} style={{ marginBottom: 12 }}>
                 <summary>
-                  <b>{moscowSchedule.format(new Date(t.scheduledAt))} · {t.title}</b>{' '}
+                  <b>{t.afterEntry ? '8–14 декабря' : moscowSchedule.format(new Date(t.scheduledAt))} · {t.title}</b>{' '}
                   <span className={t.approved && t.enabled ? 'pill ok' : 'pill warn'}>{!t.enabled ? 'выключен' : t.approved ? 'утверждён' : 'черновик'}</span>
                   {t.stats.sent > 0 && <span className="pill ok">Отправлено {t.stats.sent}</span>}
                   {t.stats.failed > 0 && <span className="pill err">Ошибки {t.stats.failed}</span>}
