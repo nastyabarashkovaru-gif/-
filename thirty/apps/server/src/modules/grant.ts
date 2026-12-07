@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { addMonths, chargeDateFor, fromDbDate, localDate, subscriptionStatusOn, toDbDate, type ISODate } from '@thirty/domain';
 import { clock } from '../clock';
-import { prisma } from '../db';
+import { prisma, serializable, type Tx } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../http';
 import { getSetting } from '../settings';
 import { LIVE_STATUSES, reviveMembership, syncChargeDate } from './billing';
@@ -16,35 +16,41 @@ export const GIFT_REASON = 'gift';
  * Дальше всё как у обычной участницы: анкета, дата старта — ближайший старт, следующие челленджи — пока доступ действует.
  */
 export async function grantAccess(userId: bigint, tariffId: string, months: number, note: string) {
+  const result = await serializable((tx) => grantAccessInTransaction(tx, userId, tariffId, months, note));
+  await track({ userId, eventName: 'access_granted', tariffId, metadata: { months, note } });
+  return result;
+}
+
+async function grantAccessInTransaction(
+  tx: Tx, userId: bigint, tariffId: string, months: number, note: string,
+  activeAccessMessage = 'У участницы уже есть действующая подписка',
+) {
   if (!Number.isInteger(months) || months < 1 || months > 12) throw badRequest('bad_months', 'Срок — от 1 до 12 месяцев');
-  const user = await prisma.user.findUnique({ where: { id: userId } });
+  const user = await tx.user.findUnique({ where: { id: userId } });
   if (!user) throw notFound('user_not_found', 'Участница не найдена — пусть сначала откроет бота');
-  const tariff = await prisma.tariff.findUnique({ where: { id: tariffId } });
+  const tariff = await tx.tariff.findUnique({ where: { id: tariffId } });
   if (!tariff) throw badRequest('tariff_not_found', 'Нет такого тарифа');
-  const live = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] } } });
-  if (live) throw conflict('already_subscribed', 'У участницы уже есть действующая подписка');
+  const live = await tx.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] } } });
+  if (live) throw conflict('already_subscribed', activeAccessMessage);
   const tz = await getSetting('flow.timezone');
   const today = localDate(clock.now(), tz);
   const month = `${today.slice(0, 7)}-01` as ISODate;
   const through = addMonths(month, months - 1);
   const now = clock.now();
-  await prisma.$transaction(async (tx) => {
-    const sub = await tx.subscription.create({
-      data: {
-        userId, tariffId: tariff.id, renewalPrice: 0, priceVariant: 'promo', autoRenew: false, nextChargeDate: null,
-        status: subscriptionStatusOn({ today, paidFromFlow: month, paidThroughFlow: through, autoRenew: false, nextChargeDate: null }),
-        paidFromFlow: toDbDate(month), paidThroughFlow: toDbDate(through),
-        canceledAt: now, cancelReason: GIFT_REASON, providerDeactivatedAt: now, providerCustomer: { source: GIFT_REASON, note: note.slice(0, 200) },
-      },
-    });
-    const flow = await ensureFlow(month, tx);
-    const existing = await tx.flowMembership.findUnique({ where: { userId_flowId: { userId, flowId: flow.id } } });
-    if (!existing) await tx.flowMembership.create({ data: { userId, flowId: flow.id, subscriptionId: sub.id, tariffId: tariff.id } });
-    else if (existing.status === 'revoked') await reviveMembership(tx, existing.id, sub.id, tariff.id);
-    else await tx.flowMembership.update({ where: { id: existing.id }, data: { subscriptionId: sub.id, tariffId: tariff.id } });
-    await tx.user.update({ where: { id: userId }, data: { onboardingStage: 'paid' } });
+  const sub = await tx.subscription.create({
+    data: {
+      userId, tariffId: tariff.id, renewalPrice: 0, priceVariant: 'promo', autoRenew: false, nextChargeDate: null,
+      status: subscriptionStatusOn({ today, paidFromFlow: month, paidThroughFlow: through, autoRenew: false, nextChargeDate: null }),
+      paidFromFlow: toDbDate(month), paidThroughFlow: toDbDate(through),
+      canceledAt: now, cancelReason: GIFT_REASON, providerDeactivatedAt: now, providerCustomer: { source: GIFT_REASON, note: note.slice(0, 200) },
+    },
   });
-  await track({ userId, eventName: 'access_granted', tariffId: tariff.id, metadata: { months, note } });
+  const flow = await ensureFlow(month, tx);
+  const existing = await tx.flowMembership.findUnique({ where: { userId_flowId: { userId, flowId: flow.id } } });
+  if (!existing) await tx.flowMembership.create({ data: { userId, flowId: flow.id, subscriptionId: sub.id, tariffId: tariff.id } });
+  else if (existing.status === 'revoked') await reviveMembership(tx, existing.id, sub.id, tariff.id);
+  else await tx.flowMembership.update({ where: { id: existing.id }, data: { subscriptionId: sub.id, tariffId: tariff.id } });
+  await tx.user.update({ where: { id: userId }, data: { onboardingStage: 'paid' } });
   return { ok: true, until: addMonths(through, 1) };
 }
 
@@ -111,25 +117,39 @@ export async function createGiftLink(tariffId: string, months: number, note: str
   return code;
 }
 
-/** Открыла подарочную ссылку: доступ на N месяцев (новый или продление действующего). Ссылка — для одного человека */
+/** Выдача доступа и занятие места по общей ссылке происходят в одной транзакции. */
+async function redeemSharedGift(userId: bigint, key: string) {
+  const uid = userId.toString();
+  const applied = await serializable(async (tx) => {
+    const row = await tx.setting.findUnique({ where: { key } });
+    if (!row) throw notFound('gift_not_found', 'Ссылка недействительна');
+    const gift = row.value as GiftLink;
+    const users = gift.users ?? [];
+    if (users.includes(uid)) return null;
+    if (users.length >= (gift.maxUses ?? 0)) throw forbidden('gift_limit', 'Места по этой ссылке закончились. Напиши в поддержку — поможем');
+    const result = await grantAccessInTransaction(
+      tx, userId, gift.tariffId, gift.months, `общая ссылка: ${gift.note}`,
+      'У тебя уже есть доступ к клубу 💜 Если нужно продлить — напиши в поддержку',
+    );
+    await tx.setting.update({ where: { key }, data: { value: { ...gift, users: [...users, uid] } } });
+    return { gift, result };
+  });
+  if (!applied) return { ok: true, already: true };
+  const { gift, result } = applied;
+  await track({
+    userId, eventName: 'access_granted', tariffId: gift.tariffId,
+    metadata: { months: gift.months, gift: true, multi: true, note: gift.note },
+  });
+  return result;
+}
+
+/** Открытие подарочной ссылки выдаёт новый доступ или продлевает действующий, если ссылка одноразовая. */
 export async function redeemGift(userId: bigint, code: string) {
   if (!/^[A-Za-z0-9_-]{8,40}$/.test(code)) throw notFound('gift_not_found', 'Ссылка недействительна');
   const row = await prisma.setting.findUnique({ where: { key: giftKey(code) } });
   if (!row) throw notFound('gift_not_found', 'Ссылка недействительна');
   const g = row.value as GiftLink;
-  if (g.multi) {
-    const uid = userId.toString();
-    if (g.users?.includes(uid)) return { ok: true, already: true };
-    if ((g.users?.length ?? 0) >= (g.maxUses ?? 0)) throw forbidden('gift_limit', 'Места по этой ссылке закончились. Напиши в поддержку — поможем');
-    // Общая ссылка (владелица раздаёт сама): только тем, у кого доступа нет; действующую подписку не продлеваем (12.11)
-    const live = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] } } });
-    if (live) throw conflict('already_subscribed', 'У тебя уже есть доступ к клубу 💜 Если нужно продлить — напиши в поддержку');
-    const r = await grantAccess(userId, g.tariffId, g.months, `общая ссылка: ${g.note}`);
-    const fresh = (await prisma.setting.findUniqueOrThrow({ where: { key: giftKey(code) } })).value as GiftLink;
-    await prisma.setting.update({ where: { key: giftKey(code) }, data: { value: { ...fresh, users: [...new Set([...(fresh.users ?? []), uid])] } } });
-    await track({ userId, eventName: 'access_granted', tariffId: g.tariffId, metadata: { months: g.months, gift: true, multi: true, note: g.note } });
-    return r;
-  }
+  if (g.multi) return redeemSharedGift(userId, giftKey(code));
   if (g.usedBy && g.usedBy !== userId.toString()) throw forbidden('gift_used', 'Эта ссылка уже использована');
   if (g.usedBy === userId.toString()) return { ok: true, already: true };
   // Сначала занимаем ссылку, чтобы два человека не открыли её одновременно
