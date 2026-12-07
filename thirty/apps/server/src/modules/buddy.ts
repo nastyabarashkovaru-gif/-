@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { canRequestReplacement, matchBuddies } from '@thirty/domain';
 import { clock } from '../clock';
-import { prisma, serializable, type Tx } from '../db';
+import { prisma, serializable, type Prisma, type Tx } from '../db';
 import { badRequest, conflict, forbidden, notFound } from '../http';
 import { memberStats } from './rating';
 import { displayName } from './users';
 import { track } from './analytics';
 import { notify } from './notify';
 import { pushNotification } from './notifications';
+import { currentMembership } from './flows';
 
 const ELIGIBLE = ['reserved', 'registered', 'active'] as const;
 
@@ -34,6 +35,50 @@ async function createPair(tx: Tx, flowId: string, a: bigint, b: bigint, source: 
   await tx.buddyInvite.updateMany({ where: { status: 'pending', toUserId: { not: null }, OR: [{ fromUserId: { in: [a, b] } }, { toUserId: { in: [a, b] } }] }, data: { status: 'expired' } });
   await tx.flowMembership.updateMany({ where: { userId: { in: [a, b] } }, data: { buddyQueuedAt: null } });
   return pair;
+}
+
+function validBuddyMembership() {
+  return {
+    status: { in: [...ELIGIBLE] },
+    OR: [{ subscriptionId: null }, { subscription: { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: clock.now() } }] } }],
+  } satisfies Prisma.FlowMembershipWhereInput;
+}
+
+export async function adminBuddyCandidates(search: Prisma.UserWhereInput) {
+  const observers = await (await import('./observers')).observerIds();
+  const users = await prisma.user.findMany({
+    where: { ...search, deletedAt: null, memberships: { some: validBuddyMembership() } },
+    select: { id: true, username: true, displayName: true, firstName: true, lastName: true },
+    orderBy: [{ firstName: 'asc' }, { id: 'asc' }],
+    take: 30,
+  });
+  const participants = users.filter(({ id }) => !observers.has(String(id)));
+  const paired = new Set(await pairedUsers(participants.map(({ id }) => id)));
+  return participants.map((user) => ({
+    id: user.id.toString(), name: displayName(user), username: user.username, paired: paired.has(user.id),
+  }));
+}
+
+export async function adminCreateBuddyPair(a: bigint, b: bigint) {
+  if (a === b) throw badRequest('same_buddy', 'Выберите двух разных участников');
+  const observers = await (await import('./observers')).observerIds();
+  if ([a, b].some((id) => observers.has(String(id)))) throw forbidden('observer', 'Наблюдатели не участвуют в парах');
+
+  return serializable(async (tx) => {
+    const participants = await tx.user.count({ where: { id: { in: [a, b] }, deletedAt: null } });
+    if (participants !== 2) throw notFound('user_not_found', 'Один из участников больше недоступен');
+    const membership = async (userId: bigint) => {
+      const current = await currentMembership(userId, tx);
+      if (current && ELIGIBLE.some((status) => status === current.status)) return current;
+      return tx.flowMembership.findFirst({
+        where: { userId, ...validBuddyMembership() },
+        orderBy: [{ startsOn: 'asc' }, { createdAt: 'asc' }],
+      });
+    };
+    const [mine, theirs] = await Promise.all([membership(a), membership(b)]);
+    if (!mine || !theirs) throw badRequest('no_membership', 'У обоих участников должен быть действующий доступ к клубу');
+    return createPair(tx, mine.flowId, a, b, 'admin', undefined, theirs.flowId);
+  });
 }
 
 export async function createInvite(userId: bigint, flowId: string) {
@@ -212,16 +257,24 @@ export async function requestReplacement(userId: bigint, flowId: string, reason:
   return { state: now2 ? ('rematched' as const) : ('waiting_pool' as const), rematch };
 }
 
-/** Распустить пару: оба снова в очереди автоподбора (кроме тех, кто ищет бадди сама) */
-export async function dissolvePair(pairId: string, replacementStatus = 'approved', decidedBy?: string) {
-  const pair = await prisma.buddyPair.findUniqueOrThrow({ where: { id: pairId } });
-  const now = clock.now();
-  await prisma.$transaction([
-    prisma.buddyAssignment.deleteMany({ where: { pairId } }),
-    prisma.buddyPair.update({ where: { id: pairId }, data: { status: 'dissolved', dissolvedAt: now } }),
-    prisma.buddyReplacement.updateMany({ where: { pairId, status: 'open' }, data: { status: replacementStatus, decidedBy } }),
-    prisma.flowMembership.updateMany({ where: { userId: { in: [pair.userA, pair.userB] }, status: { in: [...ELIGIBLE] }, OR: [{ buddyMode: null }, { buddyMode: 'auto' }] }, data: { buddyMode: 'auto', buddyQueuedAt: now } }),
-  ]);
+/** При замене прежняя пара возвращается в подбор. При ручном роспуске обе участницы свободны. */
+export async function dissolvePair(pairId: string, replacementStatus = 'approved', decidedBy?: string, { requeue = true } = {}) {
+  return serializable(async (tx) => {
+    const pair = await tx.buddyPair.findUniqueOrThrow({ where: { id: pairId } });
+    if (pair.status !== 'active') return false;
+    const now = clock.now();
+    await tx.buddyPair.update({ where: { id: pairId }, data: { status: 'dissolved', dissolvedAt: now } });
+    await tx.buddyAssignment.deleteMany({ where: { pairId } });
+    await tx.buddyReplacement.updateMany({ where: { pairId, status: 'open' }, data: { status: replacementStatus, decidedBy } });
+    await tx.flowMembership.updateMany({
+      where: {
+        userId: { in: [pair.userA, pair.userB] }, status: { in: [...ELIGIBLE] },
+        ...(requeue ? { OR: [{ buddyMode: null }, { buddyMode: 'auto' }] } : {}),
+      },
+      data: requeue ? { buddyMode: 'auto', buddyQueuedAt: now } : { buddyMode: 'self', buddyQueuedAt: null },
+    });
+    return true;
+  });
 }
 
 /**
@@ -311,7 +364,6 @@ export async function runBuddyQueue() {
 
 /** Выбор способа поиска бадди: auto — в очередь (пара сразу, если кто-то уже ждёт), self — выбрать самой */
 export async function setBuddyMode(userId: bigint, mode: 'auto' | 'self') {
-  const { currentMembership } = await import('./flows');
   const m = await currentMembership(userId);
   if (!m || !ELIGIBLE.includes(m.status as (typeof ELIGIBLE)[number])) throw forbidden('no_membership', 'Бадди доступен участникам клуба');
   const observers = await (await import('./observers')).observerIds();
@@ -325,7 +377,6 @@ export async function setBuddyMode(userId: bigint, mode: 'auto' | 'self') {
 
 /** Свободные участники (без пары) для самостоятельного выбора: поиск по имени и нику */
 export async function freeParticipants(userId: bigint, q?: string) {
-  const { currentMembership } = await import('./flows');
   const m = await currentMembership(userId);
   if (!m) throw forbidden('no_membership');
   const observers = [...(await (await import('./observers')).observerIds())].map((x) => BigInt(x));

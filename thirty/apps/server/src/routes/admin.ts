@@ -6,7 +6,7 @@ import { addDays, assignPlaces, flowBounds, fromDbDate, prizePool, rank, startOf
 import { audit, clearSession, can, hashPassword, issueSession, mfaRequired, newTotpSecret, readSession, requireAdmin, requirePerm, verifyPassword, verifyTotp, PERMISSIONS, type Permission } from '../auth/admin';
 import { clock } from '../clock';
 import { config } from '../config';
-import { prisma } from '../db';
+import { prisma, type Prisma } from '../db';
 import { badRequest, forbidden, HttpError, jsonSafe, notFound } from '../http';
 import { parse } from '../lib/validate';
 import { signedMediaUrl, sniffImage, storage } from '../lib/storage';
@@ -21,7 +21,7 @@ import { cancelAutoRenew, markRefunded } from '../modules/billing';
 import { bindChat } from '../modules/chats';
 import { ensureFlow, flowInfo } from '../modules/flows';
 import { computeLeaderboard, loadFacts, memberStats } from '../modules/rating';
-import { adminReplaceBuddy, dissolvePair, runBuddyQueue } from '../modules/buddy';
+import { adminBuddyCandidates, adminCreateBuddyPair, adminReplaceBuddy, dissolvePair, runBuddyQueue } from '../modules/buddy';
 import { displayName } from '../modules/users';
 import { track } from '../modules/analytics';
 import { notify } from '../modules/notify';
@@ -36,6 +36,20 @@ function range(q: { from?: string; to?: string }) {
 }
 
 const perm = (p: Permission) => ({ preHandler: requirePerm(p) });
+
+function userSearch(raw: string): Prisma.UserWhereInput {
+  const q = raw.trim().replace(/^(https?:\/\/)?(t\.me\/|telegram\.me\/)/i, '').replace(/^@+/, '').trim();
+  if (!q) return {};
+  const words = q.split(/\s+/).filter(Boolean);
+  return {
+    OR: [
+      { firstName: { contains: q, mode: 'insensitive' } }, { lastName: { contains: q, mode: 'insensitive' } },
+      { displayName: { contains: q, mode: 'insensitive' } }, { username: { contains: q, mode: 'insensitive' } },
+      ...(words.length > 1 ? [{ AND: words.map((w) => ({ OR: [{ firstName: { contains: w, mode: 'insensitive' as const } }, { lastName: { contains: w, mode: 'insensitive' as const } }] })) }] : []),
+      ...(/^\d{1,19}$/.test(q) && BigInt(q) <= 9223372036854775807n ? [{ id: BigInt(q) }] : []),
+    ],
+  };
+}
 
 export async function adminRoutes(app: FastifyInstance) {
   // ───────── Авторизация ─────────
@@ -279,16 +293,9 @@ export async function adminRoutes(app: FastifyInstance) {
 
     // ───────── A06 пользователи ─────────
     r.get<{ Querystring: { q?: string; cursor?: string; stage?: string } }>('/admin-api/users', perm('users'), async (req) => {
-      // «@nick», «t.me/nick» и «Имя Фамилия» тоже находят: ник в базе хранится без @
-      const q = req.query.q?.trim().replace(/^(https?:\/\/)?(t\.me\/|telegram\.me\/)/i, '').replace(/^@+/, '').trim();
-      const words = q ? q.split(/\s+/).filter(Boolean) : [];
       const users = await prisma.user.findMany({
         where: {
-          ...(q ? { OR: [
-            { firstName: { contains: q, mode: 'insensitive' } }, { lastName: { contains: q, mode: 'insensitive' } }, { displayName: { contains: q, mode: 'insensitive' } }, { username: { contains: q, mode: 'insensitive' } },
-            ...(words.length > 1 ? [{ AND: words.map((w) => ({ OR: [{ firstName: { contains: w, mode: 'insensitive' as const } }, { lastName: { contains: w, mode: 'insensitive' as const } }] })) }] : []),
-            ...(/^\d+$/.test(q) ? [{ id: BigInt(q) }] : []),
-          ] } : {}),
+          ...userSearch(req.query.q ?? ''),
           ...(req.query.stage ? { onboardingStage: req.query.stage } : {}),
         },
         orderBy: { createdAt: 'desc' },
@@ -663,24 +670,55 @@ export async function adminRoutes(app: FastifyInstance) {
     });
 
     // ───────── A10 бадди ─────────
-    r.get<{ Querystring: { flowId?: string } }>('/admin-api/buddy', perm('buddy'), async (req) => {
-      const pairs = await prisma.buddyPair.findMany({ where: req.query.flowId ? { flowId: req.query.flowId } : {}, orderBy: { createdAt: 'desc' }, take: 300 });
+    r.get('/admin-api/buddy', perm('buddy'), async (req) => {
+      const { flowId, q } = parse(z.object({ flowId: z.string().uuid().optional(), q: z.string().trim().max(120).default('') }), req.query);
+      const search = userSearch(q);
+      const matches = search.OR && (await prisma.user.findMany({ where: search, select: { id: true } })).map(({ id }) => id);
+      const pairs = await prisma.buddyPair.findMany({
+        where: {
+          AND: [
+            ...(flowId ? [{ OR: [{ flowId }, { assignments: { some: { flowId } } }] }] : []),
+            ...(matches ? [{ OR: [{ userA: { in: matches } }, { userB: { in: matches } }] }] : []),
+          ],
+        },
+        orderBy: [{ status: 'asc' }, { createdAt: 'desc' }], take: 300,
+      });
+      const users = await prisma.user.findMany({
+        where: { id: { in: [...new Set(pairs.flatMap(({ userA, userB }) => [userA, userB]))] } },
+        select: { id: true, username: true, displayName: true, firstName: true, lastName: true },
+      });
+      const labels = new Map(users.map((u) => [u.id, { name: displayName(u), username: u.username }]));
       const replacements = await prisma.buddyReplacement.findMany({ where: { status: 'open' }, orderBy: { createdAt: 'desc' } });
       let waiting: unknown[] = [];
-      if (req.query.flowId) {
-        const assigned = new Set((await prisma.buddyAssignment.findMany({ where: { flowId: req.query.flowId } })).map((a) => a.userId.toString()));
-        const members = await prisma.flowMembership.findMany({ where: { flowId: req.query.flowId, status: { in: ['reserved', 'registered', 'active'] } }, include: { user: true } });
+      if (flowId) {
+        const members = await prisma.flowMembership.findMany({ where: { flowId, status: { in: ['reserved', 'registered', 'active'] } }, include: { user: true } });
+        const assigned = new Set((await prisma.buddyAssignment.findMany({
+          where: { userId: { in: members.map((m) => m.userId) }, pair: { status: 'active' } }, select: { userId: true },
+        })).map((a) => a.userId.toString()));
         waiting = members.filter((m) => !assigned.has(m.userId.toString())).map((m) => ({ id: m.userId, name: displayName(m.user), interests: m.user.interests }));
       }
-      return jsonSafe({ pairs, replacements, waiting });
+      return jsonSafe({ pairs: pairs.map((p) => ({ ...p, participantA: labels.get(p.userA), participantB: labels.get(p.userB) })), replacements, waiting });
+    });
+    r.get('/admin-api/buddy/candidates', perm('buddy'), async (req) => {
+      const { q } = parse(z.object({ q: z.string().trim().max(120).default('') }), req.query);
+      const search = userSearch(q);
+      return search.OR && q.length >= 2 ? adminBuddyCandidates(search) : [];
+    });
+    r.post('/admin-api/buddy', perm('buddy'), async (req) => {
+      const userId = z.string().regex(/^[1-9]\d{0,17}$/);
+      const { a, b } = parse(z.object({ a: userId, b: userId }), req.body);
+      const pair = await adminCreateBuddyPair(BigInt(a), BigInt(b));
+      await audit(req, 'buddy.create', 'buddy_pair', pair.id, { after: { userA: a, userB: b } });
+      return { id: pair.id };
     });
     r.post<{ Params: { id: string } }>('/admin-api/buddy/:id/dissolve', perm('buddy'), async (req) => {
-      const { reason } = parse(z.object({ reason: z.string().min(3).max(500) }), req.body);
-      const pair = await prisma.buddyPair.findUniqueOrThrow({ where: { id: req.params.id } });
-      await dissolvePair(req.params.id, 'approved', req.admin!.id);
-      await audit(req, 'buddy.dissolve', 'buddy_pair', req.params.id, { reason });
-      // сразу подбираем обоим новых (бывших друг с другом не ставим)
-      await runBuddyQueue();
+      const { reason, rematch } = parse(z.object({ reason: z.string().min(3).max(500), rematch: z.boolean().default(true) }), req.body);
+      const { id } = req.params;
+      const changed = await dissolvePair(id, 'approved', req.admin!.id, { requeue: rematch });
+      if (changed) {
+        await audit(req, 'buddy.dissolve', 'buddy_pair', id, { reason, after: { rematch } });
+        if (rematch) await runBuddyQueue();
+      }
       return { ok: true };
     });
 
