@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, d, dt } from '../api';
-import { Modal, Status, View, act, useLoad, withReason } from '../ui';
+import { Modal, Sheet, Status, View, act, useLoad, withReason } from '../ui';
 
 /** A05: потоки */
 export function Flows() {
@@ -60,28 +60,139 @@ export function Chats() {
   );
 }
 
+type BuddyIdentity = { name: string; username: string | null };
+type BuddyCandidate = BuddyIdentity & { id: string; paired: boolean };
+type BuddyPairRow = {
+  id: string; createdAt: string; userA: string; userB: string; source: string;
+  status: string; matchReason: string | null; participantA?: BuddyIdentity; participantB?: BuddyIdentity;
+};
+type BuddyData = {
+  pairs: BuddyPairRow[];
+  waiting: { id: string; name: string; interests: string[] }[];
+  replacements: { id: string; createdAt: string; requesterId: string; reason: string; comment: string | null; status: string }[];
+};
+const BUDDY_SOURCES: Record<string, string> = { admin: 'Вручную', auto: 'Автоподбор', invite: 'По приглашению', replacement: 'Замена' };
+
+function buddyLabel(user: BuddyIdentity | undefined, id: string) {
+  if (!user) return `ID ${id}`;
+  return user.username ? `${user.name} · @${user.username}` : `${user.name} · ID ${id}`;
+}
+
+function BuddyPairPicker({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const [query, setQuery] = useState('');
+  const [selected, setSelected] = useState<BuddyCandidate[]>([]);
+  const [saving, setSaving] = useState(false);
+  const term = query.trim();
+  const results = useLoad(() => term.length >= 2 ? api<BuddyCandidate[]>(`/admin-api/buddy/candidates?q=${encodeURIComponent(term)}`) : Promise.resolve([]), [term]);
+
+  const create = async () => {
+    if (selected.length !== 2 || saving) return;
+    setSaving(true);
+    try {
+      if (await act(() => api('/admin-api/buddy', { body: { a: selected[0].id, b: selected[1].id } }))) onCreated();
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Sheet open title="Объединить в пару" onClose={() => { if (!saving) onClose(); }}>
+      <label className="f">Найти участника<input type="search" value={query} maxLength={120} placeholder="Имя, @ник или Telegram ID" onChange={(e) => setQuery(e.target.value)} /></label>
+      {selected.length > 0 && <div className="list" style={{ marginTop: 12 }}>
+        {selected.map((person) => (
+          <div className="row" key={person.id}>
+            <b>{buddyLabel(person, person.id)}</b>
+            <button type="button" className="btn light" disabled={saving} onClick={() => setSelected(selected.filter(({ id }) => id !== person.id))}>Убрать из выбора</button>
+          </div>
+        ))}
+      </div>}
+      {selected.length < 2 && term.length >= 2 && (
+        <div className="list" style={{ marginTop: 12 }}>
+          {results.loading ? <p className="muted" role="status">Ищу участников…</p> : <View s={results}>{(people) => people.length ? people.map((person) => (
+            <div className="row" key={person.id} style={{ justifyContent: 'space-between' }}>
+              <span>{buddyLabel(person, person.id)}</span>
+              {person.paired ? <span className="pill warn">Уже в паре</span> : (
+                <button type="button" className="btn light" disabled={selected.some(({ id }) => id === person.id)} onClick={() => { setSelected([...selected, person]); setQuery(''); }}>
+                  Выбрать
+                </button>
+              )}
+            </div>
+          )) : <p className="muted">Участники не найдены</p>}</View>}
+        </div>
+      )}
+      <div className="row" style={{ marginTop: 16 }}>
+        <button type="button" className="btn" disabled={selected.length !== 2 || saving} onClick={() => void create()}>{saving ? 'Объединяю…' : 'Объединить'}</button>
+        <button type="button" className="btn light" disabled={saving} onClick={onClose}>Отмена</button>
+      </div>
+    </Sheet>
+  );
+}
+
 /** A10: бадди */
 export function Buddy() {
   const flows = useLoad(() => api('/admin-api/flows'));
   const [flowId, setFlowId] = useState('');
-  const s = useLoad(() => api(`/admin-api/buddy${flowId ? `?flowId=${flowId}` : ''}`), [flowId]);
+  const [q, setQ] = useState('');
+  const [showPicker, setShowPicker] = useState(false);
+  const [changing, setChanging] = useState(false);
+  const [notice, setNotice] = useState('');
+  const s = useLoad(() => {
+    const query = new URLSearchParams({ q });
+    if (flowId) query.set('flowId', flowId);
+    return api<BuddyData>(`/admin-api/buddy?${query}`);
+  }, [flowId, q]);
+  const changePair = async (pair: BuddyPairRow, rematch: boolean) => {
+    setChanging(true);
+    setNotice('');
+    try {
+      const label = rematch ? 'Заменить бадди (обоим подберём новых)' : `Распустить пару ${buddyLabel(pair.participantA, pair.userA)} и ${buddyLabel(pair.participantB, pair.userB)}`;
+      if (await withReason(label, (reason) => api(`/admin-api/buddy/${pair.id}/dissolve`, { body: { reason, rematch } }))) {
+        setNotice(rematch ? 'Пара распущена. Запущен подбор новых бадди.' : 'Пара распущена. Обе участницы свободны.');
+        s.reload();
+      }
+    } finally {
+      setChanging(false);
+    }
+  };
   return (
     <>
       <h1>Бадди</h1>
-      <div className="card"><label className="f">Поток<select value={flowId} onChange={(e) => setFlowId(e.target.value)}><option value="">Все</option>{flows.data?.map((f: any) => <option key={f.id} value={f.id}>{f.title}</option>)}</select></label></div>
-      <View s={s}>{(data: any) => (
+      <div className="card row">
+        <label className="f">Найти пару<input type="search" value={q} maxLength={120} placeholder="Имя, @ник или Telegram ID" onChange={(e) => setQ(e.target.value)} /></label>
+        <label className="f">Поток<select value={flowId} onChange={(e) => setFlowId(e.target.value)}><option value="">Все</option>{flows.data?.map((f: any) => <option key={f.id} value={f.id}>{f.title}</option>)}</select></label>
+        <button type="button" className="btn" onClick={() => { setNotice(''); setShowPicker(true); }}>Объединить в пару</button>
+      </div>
+      {notice && <p className="card" role="status">{notice}</p>}
+      <View s={s}>{(data) => (
         <>
-          {flowId && <div className="card"><h2>Без пары ({data.waiting.length})</h2>{data.waiting.map((w: any) => <span key={w.id} className="pill" style={{ margin: 3 }}>{w.name} · {w.interests.join(', ') || 'без интересов'}</span>)}{!data.waiting.length && <span className="muted">Все распределены</span>}</div>}
+          {flowId && <div className="card"><h2>Без пары ({data.waiting.length})</h2>{data.waiting.map((w) => <span key={w.id} className="pill" style={{ margin: 3 }}>{w.name} · {w.interests.join(', ') || 'без интересов'}</span>)}{!data.waiting.length && <span className="muted">Все распределены</span>}</div>}
           <div className="card"><h2>Запросы на замену</h2>
-            <table><tbody>{data.replacements.map((r: any) => <tr key={r.id}><td>{dt(r.createdAt)}</td><td>{r.requesterId}</td><td>{r.reason}</td><td>{r.comment}</td><td>{r.status}</td></tr>)}</tbody></table>
+            <table><tbody>{data.replacements.map((r) => <tr key={r.id}><td>{dt(r.createdAt)}</td><td>{r.requesterId}</td><td>{r.reason}</td><td>{r.comment}</td><td>{r.status}</td></tr>)}</tbody></table>
           </div>
           <div className="card"><h2>Пары</h2>
+            {!data.pairs.length && <p className="muted">Пары не найдены</p>}
             <table><thead><tr><th>Создана</th><th>Участники</th><th>Источник</th><th>Причина подбора</th><th>Статус</th><th /></tr></thead>
-              <tbody>{data.pairs.map((p: any) => <tr key={p.id}><td>{dt(p.createdAt)}</td><td>{p.userA} + {p.userB}</td><td>{p.source}</td><td>{p.matchReason ?? '—'}</td><td><Status v={p.status} /></td>
-                <td>{p.status === 'active' && <button className="btn light" onClick={async () => { if (await withReason('Заменить бадди (обоим подберём новых)', (reason) => api(`/admin-api/buddy/${p.id}/dissolve`, { body: { reason } }))) s.reload(); }}>Заменить</button>}</td></tr>)}</tbody></table>
+              <tbody>{data.pairs.map((p) => <tr key={p.id}>
+                <td data-label="Создана">{dt(p.createdAt)}</td>
+                <td><div className="list"><b>{buddyLabel(p.participantA, p.userA)}</b><b>{buddyLabel(p.participantB, p.userB)}</b></div></td>
+                <td data-label="Источник">{BUDDY_SOURCES[p.source] ?? p.source}</td>
+                <td data-label="Причина подбора">{p.matchReason ?? '—'}</td>
+                <td data-label="Статус"><Status v={p.status} /></td>
+                <td>{p.status === 'active' && <div className="row">
+                  <button type="button" className="btn light" disabled={changing || s.loading} onClick={() => void changePair(p, false)}>Распустить пару</button>
+                  <button type="button" className="btn light" disabled={changing || s.loading} onClick={() => void changePair(p, true)}>Заменить</button>
+                </div>}</td>
+              </tr>)}</tbody>
+            </table>
           </div>
         </>
       )}</View>
+      {showPicker && <BuddyPairPicker onClose={() => setShowPicker(false)} onCreated={() => {
+        setShowPicker(false);
+        setFlowId('');
+        setQ('');
+        setNotice('Пара создана.');
+        s.reload();
+      }} />}
     </>
   );
 }

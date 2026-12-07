@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { api, clock, getApp, grantMembership, prisma, resetDb, upload } from './helpers';
 import { setTelegramTransport, webhookSecret, TelegramError } from '../src/lib/telegram';
 import { seedTemplates, sendTemplate } from '../src/modules/bot';
-import { autoMatch } from '../src/modules/buddy';
+import { autoMatch, runBuddyQueue } from '../src/modules/buddy';
+import { hashPassword } from '../src/auth/admin';
 import { refreshFlowStatuses } from '../src/modules/flows';
 import { runFlowChains } from '../src/jobs/chains';
 import { removeExpiredMembers } from '../src/modules/chats';
@@ -210,6 +211,53 @@ describe('чаты (критерий №7)', () => {
 });
 
 describe('бадди (критерий №8)', () => {
+  it('админ может найти, вручную объединить и распустить пару без автоподбора', async () => {
+    clock.set('2026-11-12T09:00:00Z');
+    const first = await paidUser(880);
+    const second = await paidUser(881, '2026-12-01');
+    const third = await paidUser(882);
+    await prisma.user.update({ where: { id: 880n }, data: { displayName: 'Анна Тестовая', username: 'test_buddy_a' } });
+    const password = 'local-test-password';
+    await prisma.adminUser.create({ data: { login: 'buddy-admin-test', role: 'owner', passwordHash: await hashPassword(password) } });
+    const app = await getApp();
+    const login = await app.inject({ method: 'POST', url: '/admin-api/auth/login', payload: { login: 'buddy-admin-test', password } });
+    expect(login.statusCode).toBe(200);
+    const cookies = Object.fromEntries(login.cookies.map((cookie) => [cookie.name, cookie.value]));
+    const admin = (method: 'GET' | 'POST', url: string, payload?: Record<string, unknown>) => app.inject({
+      method, url, cookies, headers: { 'x-csrf-token': login.json().csrf }, payload,
+    });
+
+    const candidate = '/admin-api/buddy/candidates?q=%40TEST_BUDDY_A';
+    expect((await admin('GET', candidate)).json()).toEqual([{ id: '880', name: 'Анна Тестовая', username: 'test_buddy_a', paired: false }]);
+    expect((await admin('POST', '/admin-api/buddy', { a: '880', b: '880' })).statusCode).toBe(400);
+    const result = await admin('POST', '/admin-api/buddy', { a: '880', b: '881' });
+    expect(result.statusCode).toBe(200);
+    const { id } = result.json();
+    expect((await admin('GET', candidate)).json()[0].paired).toBe(true);
+    expect((await admin('GET', `/admin-api/buddy?flowId=${second.flowId}&q=%40test_buddy_a`)).json().pairs)
+      .toMatchObject([{ id, source: 'admin', participantA: { username: 'test_buddy_a' } }]);
+    expect((await admin('POST', '/admin-api/buddy', { a: '880', b: '882' })).statusCode).toBe(409);
+    expect(await prisma.buddyAssignment.findMany({ where: { pairId: id }, orderBy: { userId: 'asc' } }))
+      .toMatchObject([{ userId: 880n, flowId: first.flowId }, { userId: 881n, flowId: second.flowId }]);
+
+    await prisma.flowMembership.updateMany({
+      where: { id: { in: [first.id, second.id, third.id] } },
+      data: { buddyMode: 'auto', buddyQueuedAt: clock.now() },
+    });
+    const dissolve = () => admin('POST', `/admin-api/buddy/${id}/dissolve`, { reason: 'Ручной подбор', rematch: false });
+    expect((await dissolve()).statusCode).toBe(200);
+    await runBuddyQueue();
+    expect(await prisma.buddyPair.findUnique({ where: { id } })).toMatchObject({ status: 'dissolved', dissolvedAt: clock.now() });
+    expect(await prisma.buddyAssignment.count()).toBe(0);
+    expect(await prisma.flowMembership.findMany({ where: { id: { in: [first.id, second.id] } } }))
+      .toMatchObject([{ buddyMode: 'self', buddyQueuedAt: null }, { buddyMode: 'self', buddyQueuedAt: null }]);
+
+    const next = await admin('POST', '/admin-api/buddy', { a: '880', b: '882' });
+    expect(next.statusCode).toBe(200);
+    expect((await dissolve()).statusCode).toBe(200);
+    expect(await prisma.buddyAssignment.count({ where: { pairId: next.json().id } })).toBe(2);
+  });
+
   it('пара по приглашению не перераспределяется, автоподбор идемпотентен, одному — один бадди', async () => {
     clock.set('2026-10-21T09:00:00Z');
     for (const [id, interests] of [[1, ['money']], [2, ['money']], [3, ['english']], [4, ['english']], [5, ['money']]] as const) await paidUser(id, NOV, 'm1', [...interests]);

@@ -85,7 +85,7 @@ const STATUS_TEXT: Record<string, string> = {
   paid: 'оплачен', active: 'активна', approved: 'одобрено', accepted: 'принят', sent: 'отправлено', resolved: 'решено', synced: 'синхронизировано', charged: 'списано', joined: 'в чате',
   failed: 'ошибка', rejected: 'отклонено', refunded: 'возврат', disputed: 'расхождение', expired: 'закончилась', revoked: 'отозвано', past_due: 'долг',
   pending: 'ожидает', initiated: 'создан', upcoming: 'скоро', finished: 'завершён', prestart: 'ждёт старта', canceled_at_period_end: 'отменена', reserved: 'анкета не заполнена',
-  registered: 'анкета заполнена', scheduled: 'запланировано', awaiting_review: 'на проверке', open: 'открыта', needs_info: 'нужно уточнение', granted: 'выдано', skipped: 'пропущено',
+  registered: 'анкета заполнена', scheduled: 'запланировано', awaiting_review: 'на проверке', open: 'открыта', needs_info: 'нужно уточнение', granted: 'выдано', skipped: 'пропущено', dissolved: 'распущена',
 };
 
 export function Status({ v }: { v: string }) {
