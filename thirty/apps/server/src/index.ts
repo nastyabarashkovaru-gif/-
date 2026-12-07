@@ -27,6 +27,7 @@ async function main() {
   void import('./modules/grant').then(async ({ giftLinkOnce }) => {
     if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
       await giftLinkOnce('one-month-for-two-2026-12-07', 'm1', 1, 2);
+      await giftLinkOnce('one-month-for-one-2026-12-07', 'm1', 1);
     }
     await giftLinkOnce('curly_bob', 'm3', 3);
     await giftLinkOnce('perehod-3m', 'm3', 3, 500);
