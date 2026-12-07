@@ -24,7 +24,13 @@ async function main() {
   await setupBot();
   void import('./modules/campaignPreview').then((m) => m.sendInitialCampaignPreview()).catch((e) => console.warn('[holiday-preview]', (e as Error).message));
   // Разовые выдачи доступа по просьбе владелицы
-  void import('./modules/grant').then(async (m) => (await m.giftLinkOnce('curly_bob', 'm3', 3), m.giftLinkOnce('perehod-3m', 'm3', 3, 500))).catch((e) => console.warn('[gift]', e));
+  void import('./modules/grant').then(async ({ giftLinkOnce }) => {
+    if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
+      await giftLinkOnce('one-month-2026-12-07', 'm1', 1);
+    }
+    await giftLinkOnce('curly_bob', 'm3', 3);
+    await giftLinkOnce('perehod-3m', 'm3', 3, 500);
+  }).catch((e) => console.warn('[gift]', e));
   // Группы, ставшие супергруппами, получают новый номер (иначе ссылки, заявки и проверки чата не работают)
   void import('./lib/telegram').then((m) => m.fixMigratedChats()).catch((e) => console.warn('[telegram] migrate', e));
   await setupAdminBot();
