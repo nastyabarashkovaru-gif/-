@@ -1004,6 +1004,24 @@ describe('оплата из бота (12.11)', () => {
 });
 
 describe('общая ссылка перехода на 3 месяца (12.11)', () => {
+  it('общая ссылка на месяц выдаёт ровно два доступа при одновременной активации', async () => {
+    clock.set('2026-12-07T09:00:00Z');
+    const { createGiftLink } = await import('../src/modules/grant');
+    const code = await createGiftLink('m1', 1, 'на двоих', 2);
+    const users = [1992, 1993, 1994];
+    for (const id of users) await start(id);
+    const attempts = await Promise.all(users.map((id) => api('POST', '/api/gift/redeem', id, { code })));
+    expect(attempts.map(({ status }) => status).sort()).toEqual([200, 200, 403]);
+    const subscriptions = await prisma.subscription.findMany({ where: { userId: { in: users.map(BigInt) } } });
+    expect(subscriptions).toHaveLength(2);
+    for (const subscription of subscriptions) {
+      expect(subscription).toMatchObject({
+        tariffId: 'm1', autoRenew: false, renewalPrice: 0,
+        paidFromFlow: new Date('2026-12-01'), paidThroughFlow: new Date('2026-12-01'),
+      });
+    }
+  });
+
   it('несколько человек по одной ссылке, каждая один раз; лимит мест', async () => {
     clock.set('2026-11-12T09:00:00Z');
     const { createGiftLink } = await import('../src/modules/grant');
