@@ -1004,6 +1004,34 @@ describe('оплата из бота (12.11)', () => {
 });
 
 describe('общая ссылка перехода на 3 месяца (12.11)', () => {
+  it('общая ссылка без лимита выдаёт месяц доступа и закрывается через пять дней', async () => {
+    clock.set('2026-12-08T10:00:00Z');
+    const { giftLinkOnce } = await import('../src/modules/grant');
+    const label = 'unlimited-five-days-test';
+    await giftLinkOnce(label, 'm1', 1, null, 5);
+    const invite = () => prisma.setting.findUniqueOrThrow({ where: { key: `gift.once.${label}` } });
+    const { code, expiresAt } = (await invite()).value as { code: string; expiresAt: string };
+    expect(expiresAt).toBe('2026-12-13T10:00:00.000Z');
+
+    const users = [1982, 1983, 1984, 1985, 1986];
+    for (const id of users) await start(id);
+    clock.set('2026-12-13T09:59:59.999Z');
+    for (const id of users.slice(0, -1)) {
+      expect((await api('POST', '/api/gift/redeem', id, { code })).body).toMatchObject({ ok: true, until: '2027-01-01' });
+    }
+    expect((await api('POST', '/api/gift/redeem', users[0], { code })).body).toMatchObject({ ok: true, already: true });
+
+    clock.set(expiresAt);
+    await giftLinkOnce(label, 'm1', 1, null, 5);
+    expect((await invite()).value).toEqual({ code, expiresAt });
+    const expired = await api('POST', '/api/gift/redeem', users[4], { code });
+    expect(expired.status).toBe(403);
+    expect(expired.body.code).toBe('gift_expired');
+    const subscriptions = await prisma.subscription.findMany({ where: { userId: { in: users.map(BigInt) } } });
+    expect(subscriptions).toHaveLength(4);
+    for (const sub of subscriptions) expect(sub).toMatchObject({ tariffId: 'm1', autoRenew: false, renewalPrice: 0 });
+  });
+
   it('общая ссылка на месяц выдаёт ровно два доступа при одновременной активации', async () => {
     clock.set('2026-12-07T09:00:00Z');
     const { createGiftLink } = await import('../src/modules/grant');

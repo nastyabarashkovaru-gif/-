@@ -105,16 +105,29 @@ async function extendAccess(subId: string, tariffId: string, months: number) {
   return { ok: true, until: addMonths(through, 1), extended: true };
 }
 
-type GiftLink = { tariffId: string; months: number; note: string; usedBy?: string | null; usedAt?: string | null; multi?: boolean; maxUses?: number; users?: string[] };
+type GiftLink = {
+  tariffId: string; months: number; note: string; expiresAt?: string;
+  usedBy?: string | null; usedAt?: string | null; multi?: boolean; maxUses?: number | null; users?: string[];
+};
 const giftKey = (code: string) => `gift.link.${code}`;
 
-/** Новая одноразовая подарочная ссылка: код хранится в настройках, ссылка — t.me/<бот>/app?startapp=gift_<код> */
-export async function createGiftLink(tariffId: string, months: number, note: string, maxUses = 1) {
+/** maxUses: null — общая ссылка без лимита, 1 — одноразовая. */
+export async function createGiftLink(tariffId: string, months: number, note: string, maxUses: number | null = 1, expiresAt?: string, db: Tx = prisma) {
   const code = randomBytes(9).toString('base64url');
-  // maxUses > 1 — общая ссылка (например, переход прошлых участниц): каждая получает доступ один раз
-  const value = maxUses > 1 ? { tariffId, months, note, usedBy: '', multi: true, maxUses, users: [] as string[] } : { tariffId, months, note, usedBy: '' };
-  await prisma.setting.create({ data: { key: giftKey(code), value } });
+  const shared = maxUses === null || maxUses > 1;
+  const value: GiftLink = {
+    tariffId, months, note, usedBy: '',
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(shared ? { multi: true, maxUses, users: [] } : {}),
+  };
+  await db.setting.create({ data: { key: giftKey(code), value } });
   return code;
+}
+
+function requireActiveGift(gift: GiftLink) {
+  if (gift.expiresAt && clock.now().getTime() >= Date.parse(gift.expiresAt)) {
+    throw forbidden('gift_expired', 'Срок действия ссылки закончился. Напиши в поддержку — поможем');
+  }
 }
 
 /** Выдача доступа и занятие места по общей ссылке происходят в одной транзакции. */
@@ -124,14 +137,22 @@ async function redeemSharedGift(userId: bigint, key: string) {
     const row = await tx.setting.findUnique({ where: { key } });
     if (!row) throw notFound('gift_not_found', 'Ссылка недействительна');
     const gift = row.value as GiftLink;
+    requireActiveGift(gift);
     const users = gift.users ?? [];
-    if (users.includes(uid)) return null;
-    if (users.length >= (gift.maxUses ?? 0)) throw forbidden('gift_limit', 'Места по этой ссылке закончились. Напиши в поддержку — поможем');
+    const unlimited = gift.maxUses === null;
+    const claimKey = `${key}.claim.${uid}`;
+    if (unlimited) {
+      if (await tx.setting.findUnique({ where: { key: claimKey }, select: { key: true } })) return null;
+    } else {
+      if (users.includes(uid)) return null;
+      if (users.length >= (gift.maxUses ?? 0)) throw forbidden('gift_limit', 'Места по этой ссылке закончились. Напиши в поддержку — поможем');
+    }
     const result = await grantAccessInTransaction(
       tx, userId, gift.tariffId, gift.months, `общая ссылка: ${gift.note}`,
       'У тебя уже есть доступ к клубу 💜 Если нужно продлить — напиши в поддержку',
     );
-    await tx.setting.update({ where: { key }, data: { value: { ...gift, users: [...users, uid] } } });
+    if (unlimited) await tx.setting.create({ data: { key: claimKey, value: true } });
+    else await tx.setting.update({ where: { key }, data: { value: { ...gift, users: [...users, uid] } } });
     return { gift, result };
   });
   if (!applied) return { ok: true, already: true };
@@ -150,6 +171,7 @@ export async function redeemGift(userId: bigint, code: string) {
   if (!row) throw notFound('gift_not_found', 'Ссылка недействительна');
   const g = row.value as GiftLink;
   if (g.multi) return redeemSharedGift(userId, giftKey(code));
+  requireActiveGift(g);
   if (g.usedBy && g.usedBy !== userId.toString()) throw forbidden('gift_used', 'Эта ссылка уже использована');
   if (g.usedBy === userId.toString()) return { ok: true, already: true };
   // Сначала занимаем ссылку, чтобы два человека не открыли её одновременно
@@ -162,11 +184,18 @@ export async function redeemGift(userId: bigint, code: string) {
 }
 
 /** Разовая подарочная ссылка по просьбе владелицы — создаётся при запуске один раз, ссылка пишется в лог */
-export async function giftLinkOnce(name: string, tariffId: string, months: number, maxUses = 1) {
+export async function giftLinkOnce(name: string, tariffId: string, months: number, maxUses: number | null = 1, validDays?: number) {
   const key = `gift.once.${name}`;
-  const done = await prisma.setting.findUnique({ where: { key } });
-  const code = done ? (done.value as { code: string }).code : await createGiftLink(tariffId, months, name, maxUses);
-  if (!done) await prisma.setting.create({ data: { key, value: { code } } });
+  const invite = await serializable(async (tx) => {
+    const stored = await tx.setting.findUnique({ where: { key } });
+    if (stored) return stored.value as { code: string; expiresAt?: string };
+    const expiresAt = validDays === undefined ? undefined : new Date(clock.now().getTime() + validDays * 86_400_000).toISOString();
+    const code = await createGiftLink(tariffId, months, name, maxUses, expiresAt, tx);
+    const value = { code, ...(expiresAt ? { expiresAt } : {}) };
+    await tx.setting.create({ data: { key, value } });
+    return value;
+  });
   const { appLink } = await import('../lib/telegram');
-  console.log(`[gift] ${name}: ${appLink(`gift_${code}`)}`);
+  const expiration = invite.expiresAt ? ` expiresAt=${invite.expiresAt}` : '';
+  console.log(`[gift] ${name}: ${appLink(`gift_${invite.code}`)}${expiration}`);
 }
