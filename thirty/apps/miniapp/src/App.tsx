@@ -43,6 +43,8 @@ function initialRoute(me: Me): string {
   // Оплатившие через Tribute: своя ссылка; кто уже участвует — экран сам вернёт на главную
   if (sp === 'tribute') return '/tribute';
   if (sp?.startsWith('gift_')) return `/gift/${sp.slice(5)}`;
+  // Постоянная ссылка из общего чата ведёт в сообщество даже до заполнения анкеты.
+  if (sp === 'club' && (me.membership || me.subscription)) return '/club';
   if (sp?.startsWith('bd_')) {
     sessionStorage.setItem('thirty.buddyToken', sp.slice(3));
     if (me.membership) return '/buddy';
