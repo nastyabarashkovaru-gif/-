@@ -1,4 +1,5 @@
 import { addDays, type ISODate } from '@thirty/domain';
+import { clock } from '../clock';
 
 export const DECEMBER_SALES_OPEN = '2026-12-01';
 export const DECEMBER_START = '2026-12-14';
@@ -7,6 +8,7 @@ export const JANUARY_FIRST_START = '2027-01-01';
 export const JANUARY_START = '2027-01-11';
 export const NEW_YEAR_SALES_OPEN = '2026-12-15';
 export const NEW_YEAR_SALES_CLOSE = '2026-12-31';
+const NEW_YEAR_EARLY_OPEN = Date.parse('2026-12-14T18:45:00Z');
 
 export const CAMPAIGN_PREVIEW_DATES = {
   standard: '2027-01-12',
@@ -17,15 +19,16 @@ export const CAMPAIGN_PREVIEW_DATES = {
 
 export type CampaignPeriod = keyof typeof CAMPAIGN_PREVIEW_DATES;
 
-export function campaignPeriod(today: string): CampaignPeriod {
+export function campaignPeriod(today: string, at = clock.now()): CampaignPeriod {
+  if (today === DECEMBER_START && at.getTime() >= NEW_YEAR_EARLY_OPEN) return 'new_year';
   if (today >= DECEMBER_SALES_OPEN && today <= DECEMBER_START) return 'december';
   if (today >= NEW_YEAR_SALES_OPEN && today <= NEW_YEAR_SALES_CLOSE) return 'new_year';
   if (today >= JANUARY_FIRST_START && today <= JANUARY_START) return 'january';
   return 'standard';
 }
 
-export function campaignSalesWindow(today: ISODate): { start: ISODate; closesOn: ISODate } | null {
-  const period = campaignPeriod(today);
+export function campaignSalesWindow(today: ISODate, at = clock.now()): { start: ISODate; closesOn: ISODate } | null {
+  const period = campaignPeriod(today, at);
   if (period === 'december') {
     const start = DECEMBER_STARTS.find((date) => date >= today)! as ISODate;
     return { start, closesOn: start };
@@ -97,8 +100,8 @@ const messages = {
   },
 };
 
-export function decemberBotMessage(key: string, today: string) {
-  if (today < DECEMBER_SALES_OPEN || today > DECEMBER_START) return undefined;
+export function decemberBotMessage(key: string, today: string, at = clock.now()) {
+  if (campaignPeriod(today, at) !== 'december') return undefined;
   if (key === 'welcome' || key === 'how_to_join') return messages[key];
   return undefined;
 }

@@ -55,7 +55,7 @@ export async function isGatewayNotification(event: ParsedWebhook) {
 
 async function purchasePlan(now: Date, tz: string, months: number) {
   const today = localDate(now, tz);
-  const window = campaignSalesWindow(today);
+  const window = campaignSalesWindow(today, now);
   const cutoff = window ? (window.start.slice(0, 7) === today.slice(0, 7) ? Number(today.slice(8)) : 0) : await getSetting('flow.lateJoinUntilDay');
   return planPurchase({ now, tz, months, lateJoinUntilDay: cutoff });
 }

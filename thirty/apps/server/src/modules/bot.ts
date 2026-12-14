@@ -572,7 +572,7 @@ export async function restartChain(userId: bigint) {
     prisma.priceOffer.deleteMany({ where: { userId, kind: 'intro' } }),
     prisma.user.update({ where: { id: userId }, data: { chainStartedAt: now } }),
   ]);
-  if (campaignPeriod(localDate(now, await (await import('../settings')).getSetting('flow.timezone'))) !== 'standard') await startOffer(userId, now);
+  if (campaignPeriod(localDate(now, await (await import('../settings')).getSetting('flow.timezone')), now) !== 'standard') await startOffer(userId, now);
   return true;
 }
 
@@ -606,9 +606,10 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const short = id.replace(/-/g, '');
     const { getSetting } = await import('../settings');
     const { salesMessageVars } = await import('./promos');
-    const today = localDate(previewAt ?? now, await getSetting('flow.timezone'));
-    const period = campaignPeriod(today);
-    vars = { ...(await linkVars()), ...salesMessageVars(today, previewAt ?? now), ...vars };
+    const messageAt = previewAt ?? now;
+    const today = localDate(messageAt, await getSetting('flow.timezone'));
+    const period = campaignPeriod(today, messageAt);
+    vars = { ...(await linkVars()), ...salesMessageVars(today, messageAt), ...vars };
     const tributeTariffs = config.BOT_TRIBUTE_ONLY && key === 'tariffs_pick';
     const tributeCheckout = currentTributeCheckout();
     const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
@@ -658,7 +659,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const buttons = inlineButtons.map((button) => [button]);
     // Пустая переменная не оставляет лишних пустых строк
     const tributeText = config.BOT_TRIBUTE_ONLY && key === 'pay_retry' ? 'Оплата не завершилась. Попробуй оплатить участие через Tribute 👇🏼' : '';
-    const campaign = decemberBotMessage(key, today) ?? holidayOpening[period]?.[key];
+    const campaign = decemberBotMessage(key, today, messageAt) ?? holidayOpening[period]?.[key];
     if (campaign && key === 'how_to_join') {
       const { priceVars } = await import('../jobs/chains');
       vars = { ...await priceVars(), ...vars };
@@ -939,7 +940,7 @@ export async function handleUpdate(update: TgUpdate) {
     const tz = await getSetting('flow.timezone');
     const now = clock.now();
     const today = localDate(now, tz);
-    const campaign = decemberBotMessage('welcome', today) ?? holidayOpening[campaignPeriod(today)]?.welcome;
+    const campaign = decemberBotMessage('welcome', today, now) ?? holidayOpening[campaignPeriod(today, now)]?.welcome;
     const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));
     const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
     if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
