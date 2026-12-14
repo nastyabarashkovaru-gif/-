@@ -218,13 +218,24 @@ it('владелица может поставить видео в привет�
   clock.set('2026-12-15T13:00:00Z');
 
   await prisma.user.update({ where: { id: 386n }, data: { username: 'bar_barash' } });
-  const previous = { NODE_ENV: config.NODE_ENV, BOT_NEW_YEAR_WELCOME_VIDEO: config.BOT_NEW_YEAR_WELCOME_VIDEO };
+  const previous = {
+    NODE_ENV: config.NODE_ENV, BOT_NEW_YEAR_WELCOME_VIDEO: config.BOT_NEW_YEAR_WELCOME_VIDEO,
+    BOT_WELCOME_PREVIEW_REVISION: config.BOT_WELCOME_PREVIEW_REVISION,
+  };
   try {
     Object.assign(config, { NODE_ENV: 'production', BOT_NEW_YEAR_WELCOME_VIDEO: link });
     const beforePreview = calls.length;
     await sendInitialWelcomeVideoPreview();
     await sendInitialWelcomeVideoPreview();
     expect(calls.slice(beforePreview)).toMatchObject([{ method: 'copyMessage', body: { chat_id: 386, message_id: 42 } }]);
+    config.BOT_WELCOME_PREVIEW_REVISION = 'updated-welcome';
+    await sendInitialWelcomeVideoPreview();
+    await sendInitialWelcomeVideoPreview();
+    expect(calls.slice(beforePreview + 1)).toMatchObject([{
+      method: 'copyMessage', body: {
+        chat_id: 386, message_id: 42, caption: expect.stringContaining('Вход закроется ЧЕРЕЗ 3 ДНЯ!'),
+      },
+    }]);
   } finally {
     Object.assign(config, previous);
   }

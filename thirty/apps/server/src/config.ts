@@ -15,6 +15,7 @@ const schema = z.object({
   BOT_TOKEN: z.string().default(''),
   BOT_USERNAME: z.string().default(''),
   BOT_NEW_YEAR_WELCOME_VIDEO: z.string().trim().default(''),
+  BOT_WELCOME_PREVIEW_REVISION: z.string().trim().default(''),
   /** Отдельный бот для владельца: уведомления о сторис с кнопкой «Выслать промокод» */
   ADMIN_BOT_TOKEN: z.string().default(''),
   /** Короткое имя Mini App из BotFather (/newapp) для ссылок t.me/<bot>/<app>?startapp= */
