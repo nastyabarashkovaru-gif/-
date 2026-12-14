@@ -95,16 +95,24 @@ it('показывает декабрьские сообщения и перек
 
   clock.set('2026-12-14T21:00:00Z');
   await start(342);
-  expect(calls.at(-1)?.body.photo).toMatch(/holiday-new-year\.jpg$/);
-  expect(calls.at(-1)?.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
-  expect(calls.at(-1)?.body.caption).toContain('Вход закроется ЧЕРЕЗ 16 ДНЕЙ');
+  const newYearWelcome = calls.at(-1)!;
+  expect(newYearWelcome.body.photo).toMatch(/holiday-new-year\.jpg$/);
+  expect(newYearWelcome.body.caption).toContain('<b>«1 месяц = 1 челлендж»</b>');
+  expect(newYearWelcome.body.caption).toContain('4️⃣ <b>Нетворкаем</b>');
+  expect(newYearWelcome.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
+  expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 16 ДНЕЙ');
+  expect(newYearWelcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">смотри видео выше</a>');
+  expect(newYearWelcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
   const tap = (data: string, userId = 342) => app.inject({
     method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
     payload: { callback_query: { id: 'campaign-join', from: { id: userId }, data, message: { chat: { id: userId } } } },
   });
   expect((await tap('how_to_join')).statusCode).toBe(200);
   const newYearJoin = calls.at(-1)!;
-  expect(newYearJoin.body.caption).toContain('Ого, смело!');
+  expect(newYearJoin.body.photo).toMatch(/holiday-gift\.jpg$/);
+  expect(newYearJoin.body.caption).toContain('чтобы начать год с новых привычек и новых людей!');
+  expect(newYearJoin.body.caption).toContain('ВХОД СЕЙЧАС —\nВСЕГО 33/день (999₽ /мес)');
+  expect(newYearJoin.body.caption).toContain('к челленджу открываются сразу после оплаты');
   expect(newYearJoin.body.reply_markup.inline_keyboard).toEqual([
     [{ text: 'Хочу вступить! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) }],
     [{ text: 'Отзывы', url: expect.stringMatching(/^https:\/\/t\.me\/\+/) }],
@@ -116,9 +124,15 @@ it('показывает декабрьские сообщения и перек
   expect((await tap('holiday_inside')).statusCode).toBe(200);
   expect(sent().at(-1)).toMatch(/выбери свой тариф/i);
   expect(sent().some((text) => text.includes('у тебя будет доступ к коммьюнити'))).toBe(false);
-  clock.set('2026-12-31T20:59:00Z');
+  clock.set('2026-12-30T20:59:00Z');
   await start(343);
+  expect(calls.at(-1)?.body.caption).toContain('Вход закроется ЧЕРЕЗ 1 ДЕНЬ');
+  clock.set('2026-12-31T20:59:00Z');
+  await start(346);
+  expect(calls.at(-1)?.body.photo).toMatch(/holiday-new-year\.jpg$/);
   expect(calls.at(-1)?.body.caption).toContain('Вход закроется СЕГОДНЯ');
+  expect((await tap('how_to_join', 346)).statusCode).toBe(200);
+  expect(calls.at(-1)?.body.photo).toMatch(/holiday-gift\.jpg$/);
   clock.set('2026-12-31T21:00:00Z');
   await start(344);
   const januaryWelcome = calls.findLast((c) => c.body.chat_id === 344 && String(c.body.caption ?? c.body.text).includes('СТАРТУЕМ УЖЕ'))!;
