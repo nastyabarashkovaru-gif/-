@@ -54,18 +54,20 @@ export async function sendCampaignPreview(period: CampaignPeriod, group: 'person
   return counts;
 }
 
-/** Одно тестовое приветствие владелице для нового источника видео из конфигурации. */
+/** Одно тестовое приветствие владелице для нового источника или заказанного предпросмотра. */
 export async function sendInitialWelcomeVideoPreview() {
-  const { NODE_ENV, DEMO_MODE, BOT_NEW_YEAR_WELCOME_VIDEO: link } = config;
-  if (NODE_ENV !== 'production' || DEMO_MODE || !link || await getSetting('bot.newYearWelcomeVideo') !== link) return;
+  const { NODE_ENV, DEMO_MODE, BOT_NEW_YEAR_WELCOME_VIDEO, BOT_WELCOME_PREVIEW_REVISION: revision } = config;
+  if (NODE_ENV !== 'production' || DEMO_MODE) return;
+  const link = await getSetting('bot.newYearWelcomeVideo');
+  if (!link || (!revision && link !== BOT_NEW_YEAR_WELCOME_VIDEO)) return;
   const now = clock.now();
-  if (campaignPeriod(localDate(now, MOSCOW), now) !== 'new_year') return;
+  if (!revision && campaignPeriod(localDate(now, MOSCOW), now) !== 'new_year') return;
   const user = await previewOwner();
   if (!user) {
     console.warn('[welcome-video-preview] owner unavailable');
     return;
   }
-  const key = createHash('sha256').update(link).digest('hex');
+  const key = createHash('sha256').update(revision ? `${link}\n${revision}` : link).digest('hex');
   const status = await sendTemplate(user.id, 'welcome', {}, `preview:welcome-video:${key}`, now);
   console.info('[welcome-video-preview]', status);
 }
