@@ -50,8 +50,8 @@ function WelcomeVideo() {
   const [saved, setSaved] = useState(false);
   return (
     <section className="card">
-      <h2>Видео в первом сообщении к старту 1 января</h2>
-      <p className="muted">Добавь @Dney30_bot в администраторы канала с видео. Пустое поле возвращает карточку.</p>
+      <h2>Видео в первом сообщении</h2>
+      <p className="muted">Видео показывается во всех периодах. Добавь @Dney30_bot в администраторы канала с видео. Пустое поле возвращает карточки.</p>
       <View s={s}>{({ link }) => (
         <form className="row" onSubmit={async (e) => {
           e.preventDefault();
@@ -69,7 +69,7 @@ function WelcomeVideo() {
         }}>
           <label className="f">Ссылка на сообщение с видео<input type="url" maxLength={300} value={draft ?? link} placeholder="https://t.me/c/…/…" disabled={saving} onChange={(e) => { setDraft(e.target.value); setSaved(false); }} /></label>
           <button className="btn" disabled={saving || (draft?.trim() ?? link) === link}>Сохранить</button>
-          {saved && <span role="status">Сохранено. Проверь видео в предпросмотре за 15–31 декабря.</span>}
+          {saved && <span role="status">Сохранено. Видео можно проверить в предпросмотре любого периода.</span>}
         </form>
       )}</View>
     </section>

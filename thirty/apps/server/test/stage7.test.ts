@@ -102,8 +102,13 @@ it('показывает декабрьские сообщения и перек
   expect(newYearWelcome.body.caption).toContain('4️⃣ <b>Нетворкаем</b>');
   expect(newYearWelcome.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
   expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 17 ДНЕЙ');
-  expect(newYearWelcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">смотри видео выше</a>');
-  expect(newYearWelcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
+  expect(newYearWelcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">Смотри видео</a>');
+  expect(newYearWelcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a><\/b>, и жми кнопку, чтоб вступить! 👇🏼$/);
+  expect(newYearWelcome.body.reply_markup.inline_keyboard).toEqual([
+    [{ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: 'how_to_join' }],
+    [{ text: 'Читать отзывы', url: expect.stringMatching(/^https:\/\/t\.me\/\+/) }],
+    [{ text: 'Задать вопрос', url: expect.stringMatching(/^https:\/\/t\.me\//) }],
+  ]);
   const tap = (data: string, userId = 342) => app.inject({
     method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
     payload: { callback_query: { id: 'campaign-join', from: { id: userId }, data, message: { chat: { id: userId } } } },
@@ -159,7 +164,7 @@ it('показывает декабрьские сообщения и перек
   expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 14 ЯНВАРЯ');
 });
 
-it('владелица может поставить видео в новогоднее приветствие и вернуть карточку', async () => {
+it('владелица может поставить видео в приветствия всех периодов и вернуть карточки', async () => {
   clock.set('2026-12-15T13:00:00Z');
   const password = 'local-test-password';
   await prisma.adminUser.create({ data: { login: 'owner-welcome-video', role: 'owner', passwordHash: await hashPassword(password) } });
@@ -178,12 +183,31 @@ it('владелица может поставить видео в нового�
     method: 'copyMessage', body: {
       chat_id: 386, from_chat_id: -1001234567890, message_id: 42, parse_mode: 'HTML',
       caption: expect.stringContaining('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'),
-      reply_markup: { inline_keyboard: expect.arrayContaining([[expect.objectContaining({ callback_data: 'how_to_join' })]]) },
+      reply_markup: { inline_keyboard: expect.arrayContaining([[{ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: 'how_to_join' }]]) },
     },
   });
   expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
   expect(await sendTemplate(386n, 'welcome', {}, 'test:video-preview', new Date('2026-12-30T10:00:00Z'))).toBe('sent');
-  expect(calls.at(-1)).toMatchObject({ method: 'copyMessage', body: { message_id: 42, caption: expect.stringContaining('ЭТОТ ФАЙЛ') } });
+  expect(calls.at(-1)).toMatchObject({
+    method: 'copyMessage', body: {
+      message_id: 42, caption: expect.stringContaining('ЭТОТ ФАЙЛ'),
+      reply_markup: { inline_keyboard: expect.arrayContaining([[{ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: 'how_to_join' }]]) },
+    },
+  });
+
+  for (const [at, text, id] of [
+    ['2026-12-10T10:00:00Z', 'СТАРТ УЖЕ 14 ДЕКАБРЯ', 389],
+    ['2027-01-02T10:00:00Z', 'СТАРТУЕМ УЖЕ 11 ЯНВАРЯ', 390],
+    ['2027-01-12T10:00:00Z', 'СТАРТ УЖЕ 14 ЯНВАРЯ', 391],
+  ] as const) {
+    calls = [];
+    clock.set(at);
+    await start(id);
+    expect(calls).toContainEqual(expect.objectContaining({ method: 'copyMessage', body: expect.objectContaining({ chat_id: id, message_id: 42 }) }));
+    expect(calls.some(({ body }) => String(body.caption ?? body.text ?? '').includes(text))).toBe(true);
+    expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
+  }
+  clock.set('2026-12-15T13:00:00Z');
 
   await prisma.user.update({ where: { id: 386n }, data: { username: 'bar_barash' } });
   const previous = { NODE_ENV: config.NODE_ENV, BOT_NEW_YEAR_WELCOME_VIDEO: config.BOT_NEW_YEAR_WELCOME_VIDEO };
