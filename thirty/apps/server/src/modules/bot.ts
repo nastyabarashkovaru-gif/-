@@ -5,7 +5,7 @@ import { localDate } from '@thirty/domain';
 import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
-import { openAppButton, tg, TelegramError } from '../lib/telegram';
+import { openAppButton, telegramPostFromLink, tg, TelegramError } from '../lib/telegram';
 import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
@@ -536,6 +536,28 @@ function fitsPhotoCaption(html: string) {
   return html.replace(/<[^>]+>/g, '').length <= 1024;
 }
 
+async function copyWelcomeVideo(chatId: number, text: string, markup: unknown, preview = false) {
+  const { getSetting } = await import('../settings');
+  const source = telegramPostFromLink(await getSetting('bot.newYearWelcomeVideo'));
+  if (!source) return false;
+  const hasCaption = fitsPhotoCaption(text);
+  try {
+    await tg('copyMessage', {
+      ...source, chat_id: chatId, caption: hasCaption ? text : '', parse_mode: 'HTML',
+      reply_markup: hasCaption ? markup : undefined,
+    });
+  } catch (error) {
+    if (!(error instanceof TelegramError) || ![400, 403, 404].includes(error.code)) throw error;
+    if (preview) throw new Error('Telegram не смог скопировать видео. Проверь ссылку и доступ бота к каналу.');
+    console.warn('[bot] welcome video unavailable', error.code);
+    return false;
+  }
+  if (!hasCaption) {
+    await tg('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
+  }
+  return true;
+}
+
 export function imageUrlOf(url: string | null | undefined) {
   return url ? url.replace('{public_url}', config.PUBLIC_URL.replace(/\/$/, '')) : null;
 }
@@ -678,14 +700,17 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
     const text = render(rawText, vars).replace(/\n{3,}/g, '\n\n').trim();
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
-    const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null)));
-    if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
-    else {
-      if (image) {
-        await tg('sendPhoto', { chat_id: Number(userId), photo: image });
-        photoPosted = true;
+    const videoSent = key === 'welcome' && period === 'new_year' && await copyWelcomeVideo(Number(userId), text, markup, Boolean(previewAt));
+    if (!videoSent) {
+      const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null)));
+      if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
+      else {
+        if (image) {
+          await tg('sendPhoto', { chat_id: Number(userId), photo: image });
+          photoPosted = true;
+        }
+        await tg('sendMessage', { chat_id: Number(userId), text, parse_mode: 'HTML', reply_markup: markup });
       }
-      await tg('sendMessage', { chat_id: Number(userId), text, parse_mode: 'HTML', reply_markup: markup });
     }
     await prisma.botMessageLog.update({ where: { id }, data: { status: 'sent' } });
   } catch (e) {
@@ -940,13 +965,17 @@ export async function handleUpdate(update: TgUpdate) {
     const tz = await getSetting('flow.timezone');
     const now = clock.now();
     const today = localDate(now, tz);
-    const campaign = decemberBotMessage('welcome', today, now) ?? holidayOpening[campaignPeriod(today, now)]?.welcome;
-    const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));
+    const period = campaignPeriod(today, now);
+    const campaign = decemberBotMessage('welcome', today, now) ?? holidayOpening[period]?.welcome;
     const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
-    if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
-    else {
-      if (image) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image });
-      await tg('sendMessage', { chat_id: msg.chat.id, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
+    const videoSent = period === 'new_year' && await copyWelcomeVideo(msg.chat.id, text, markup);
+    if (!videoSent) {
+      const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));
+      if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
+      else {
+        if (image) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image });
+        await tg('sendMessage', { chat_id: msg.chat.id, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
+      }
     }
     if (testing) runChainTest(userId);
     return;

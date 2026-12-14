@@ -128,6 +128,15 @@ export function setTelegramTransport(fn: TgCall) {
 /** Секрет webhook выводится из токена */
 export const webhookSecret = createHash('sha256').update(`thirty-webhook:${config.BOT_TOKEN}`).digest('hex').slice(0, 48);
 
+export function telegramPostFromLink(link: string) {
+  const match = /^https:\/\/t\.me\/(?:c\/([1-9]\d{0,12})|([A-Za-z][\w]{3,31}))\/([1-9]\d{0,9})\/?(?:\?[^#\s]*)?$/.exec(link.trim());
+  if (!match) return null;
+  const message_id = Number(match[3]);
+  const from_chat_id = match[1] ? -Number(`100${match[1]}`) : `@${match[2]}`;
+  if (message_id > 2_147_483_647 || (typeof from_chat_id === 'number' && !Number.isSafeInteger(from_chat_id))) return null;
+  return { from_chat_id, message_id };
+}
+
 export function appLink(startParam?: string) {
   const base = `https://t.me/${config.BOT_USERNAME || 'bot'}/${config.APP_SHORT_NAME}`;
   return startParam ? `${base}?startapp=${encodeURIComponent(startParam)}` : base;
