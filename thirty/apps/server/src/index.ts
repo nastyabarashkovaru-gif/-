@@ -23,6 +23,7 @@ async function main() {
   }).catch(() => console.warn('[tribute-readiness] check unavailable'));
   await setupBot();
   void import('./modules/campaignPreview').then((m) => m.sendInitialCampaignPreview()).catch((e) => console.warn('[holiday-preview]', (e as Error).message));
+  void import('./modules/campaignPreview').then((m) => m.sendInitialWelcomeVideoPreview()).catch(() => console.warn('[welcome-video-preview] unavailable'));
   // Разовые выдачи доступа по просьбе владелицы
   void import('./modules/grant').then(async ({ giftLinkOnce }) => {
     if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
