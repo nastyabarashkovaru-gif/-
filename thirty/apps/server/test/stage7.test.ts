@@ -10,7 +10,7 @@ import { runPrePurchaseChains } from '../src/jobs/chains';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from '../src/jobs/holidayBroadcasts';
 import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_LATE_ANNOUNCEMENT_KEY, challengeBroadcastPrefix } from '../src/modules/decemberChallengeBroadcast';
 import { HOLIDAY_BROADCAST_TEMPLATES } from '../src/modules/holidayBroadcasts';
-import { sendCampaignPreview } from '../src/modules/campaignPreview';
+import { sendCampaignPreview, sendInitialWelcomeVideoPreview } from '../src/modules/campaignPreview';
 import { hashPassword } from '../src/auth/admin';
 import { decideStoryRequest } from '../src/modules/stories';
 import { paymentProvider, setPaymentProvider } from '../src/payments';
@@ -184,6 +184,18 @@ it('владелица может поставить видео в нового�
   expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
   expect(await sendTemplate(386n, 'welcome', {}, 'test:video-preview', new Date('2026-12-30T10:00:00Z'))).toBe('sent');
   expect(calls.at(-1)).toMatchObject({ method: 'copyMessage', body: { message_id: 42, caption: expect.stringContaining('ЭТОТ ФАЙЛ') } });
+
+  await prisma.user.update({ where: { id: 386n }, data: { username: 'bar_barash' } });
+  const previous = { NODE_ENV: config.NODE_ENV, BOT_NEW_YEAR_WELCOME_VIDEO: config.BOT_NEW_YEAR_WELCOME_VIDEO };
+  try {
+    Object.assign(config, { NODE_ENV: 'production', BOT_NEW_YEAR_WELCOME_VIDEO: link });
+    const beforePreview = calls.length;
+    await sendInitialWelcomeVideoPreview();
+    await sendInitialWelcomeVideoPreview();
+    expect(calls.slice(beforePreview)).toMatchObject([{ method: 'copyMessage', body: { chat_id: 386, message_id: 42 } }]);
+  } finally {
+    Object.assign(config, previous);
+  }
 
   setTelegramTransport(async (method, body) => {
     if (method === 'copyMessage') throw new TelegramError(method, 403, 'source unavailable');

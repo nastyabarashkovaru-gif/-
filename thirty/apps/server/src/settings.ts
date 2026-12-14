@@ -1,4 +1,5 @@
 import { prisma } from './db';
+import { config } from './config';
 
 export interface ValueItem {
   id: string;
@@ -71,7 +72,7 @@ export const DEFAULT_SETTINGS = {
   ] as ValueItem[],
   'onboarding.reviews': DEFAULT_REVIEWS,
   'onboarding.video': { url: '', title: 'Видео о клубе «30 дней»', duration: '6 мин' } as OnboardingVideo,
-  'bot.newYearWelcomeVideo': '',
+  'bot.newYearWelcomeVideo': config.BOT_NEW_YEAR_WELCOME_VIDEO,
   /** «С нами уже больше … участников!» на первом экране (число) */
   'community.count': '274',
   /** С какого момента к стартовому числу прибавляются новые оплатившие (ISO); пусто — только стартовое число */
