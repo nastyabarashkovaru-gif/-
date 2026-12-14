@@ -2,8 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { api, clock, getApp, grantMembership, prisma, resetDb } from './helpers';
-import { setTelegramTransport, webhookSecret } from '../src/lib/telegram';
-import { seedTemplates } from '../src/modules/bot';
+import { setTelegramTransport, TelegramError, webhookSecret } from '../src/lib/telegram';
+import { seedTemplates, sendTemplate } from '../src/modules/bot';
 import { TOGETHER_LINE } from '../src/modules/templates';
 import { seedPromos } from '../src/modules/promos';
 import { runPrePurchaseChains } from '../src/jobs/chains';
@@ -157,6 +157,46 @@ it('показывает декабрьские сообщения и перек
   await start(345);
   expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-v3\.jpg$/);
   expect(calls.at(-1)?.body.caption).toContain('СТАРТ УЖЕ 14 ЯНВАРЯ');
+});
+
+it('владелица может поставить видео в новогоднее приветствие и вернуть карточку', async () => {
+  clock.set('2026-12-15T13:00:00Z');
+  const password = 'local-test-password';
+  await prisma.adminUser.create({ data: { login: 'owner-welcome-video', role: 'owner', passwordHash: await hashPassword(password) } });
+  const app = await getApp();
+  const login = await app.inject({ method: 'POST', url: '/admin-api/auth/login', payload: { login: 'owner-welcome-video', password } });
+  expect(login.statusCode).toBe(200);
+  const cookies = Object.fromEntries(login.cookies.map(({ name, value }) => [name, value]));
+  const update = (link: string) => app.inject({
+    method: 'PUT', url: '/admin-api/bot/welcome-video', cookies, headers: { 'x-csrf-token': login.json().csrf }, payload: { link },
+  });
+  expect((await update('https://youtu.be/IqQb4Ld2dlc')).statusCode).toBe(400);
+  const link = 'https://t.me/c/1234567890/42?single';
+  expect((await update(link)).json()).toEqual({ link });
+  await start(386);
+  expect(calls.at(-1)).toMatchObject({
+    method: 'copyMessage', body: {
+      chat_id: 386, from_chat_id: -1001234567890, message_id: 42, parse_mode: 'HTML',
+      caption: expect.stringContaining('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ'),
+      reply_markup: { inline_keyboard: expect.arrayContaining([[expect.objectContaining({ callback_data: 'how_to_join' })]]) },
+    },
+  });
+  expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
+  expect(await sendTemplate(386n, 'welcome', {}, 'test:video-preview', new Date('2026-12-30T10:00:00Z'))).toBe('sent');
+  expect(calls.at(-1)).toMatchObject({ method: 'copyMessage', body: { message_id: 42, caption: expect.stringContaining('ЭТОТ ФАЙЛ') } });
+
+  setTelegramTransport(async (method, body) => {
+    if (method === 'copyMessage') throw new TelegramError(method, 403, 'source unavailable');
+    calls.push({ method, body });
+    return { message_id: 1 } as never;
+  });
+  await start(387);
+  expect(calls.at(-1)).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/holiday-new-year\.jpg$/) } });
+  expect(await sendTemplate(386n, 'welcome', {}, 'test:unavailable-video', new Date('2026-12-30T10:00:00Z'))).toBe('failed');
+  expect(await prisma.user.findUniqueOrThrow({ where: { id: 386n } })).toMatchObject({ botBlocked: false });
+  expect((await update('')).json()).toEqual({ link: '' });
+  await start(388);
+  expect(calls.at(-1)).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/holiday-new-year\.jpg$/) } });
 });
 
 it('обновляет старую фразу в сохранённых шаблонах и отключает сообщение «Что внутри?»', async () => {

@@ -10,6 +10,7 @@ import { prisma, type Prisma } from '../db';
 import { badRequest, forbidden, HttpError, jsonSafe, notFound } from '../http';
 import { parse } from '../lib/validate';
 import { signedMediaUrl, sniffImage, storage } from '../lib/storage';
+import { telegramPostFromLink } from '../lib/telegram';
 import { reviewImageUrl } from './billing';
 import { setHidden } from '../modules/feedChat';
 import { normalizeCode } from '../modules/promos';
@@ -821,6 +822,15 @@ export async function adminRoutes(app: FastifyInstance) {
     });
 
     // ───────── A14 бот ─────────
+    r.get('/admin-api/bot/welcome-video', perm('roles'), async () => ({ link: await getSetting('bot.newYearWelcomeVideo') }));
+    r.put('/admin-api/bot/welcome-video', perm('roles'), async (req) => {
+      const { link } = parse(z.object({ link: z.string().trim().max(300) }), req.body);
+      if (link && !telegramPostFromLink(link)) throw badRequest('invalid_telegram_post', 'Вставь ссылку на сообщение с видео в Telegram-канале');
+      const before = await getSetting('bot.newYearWelcomeVideo');
+      await setSetting('bot.newYearWelcomeVideo', link);
+      await audit(req, 'bot.welcome_video', 'setting', 'bot.newYearWelcomeVideo', { before, after: link });
+      return { link };
+    });
     r.get('/admin-api/bot/templates', perm('bot'), async () => {
       const templates = await prisma.botMessageTemplate.findMany({ orderBy: { key: 'asc' } });
       const challengeKeys = DECEMBER_CHALLENGE_BROADCASTS.map(({ key }) => key);
