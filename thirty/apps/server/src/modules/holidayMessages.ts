@@ -25,7 +25,7 @@ export const holidayOpening: Partial<Record<CampaignPeriod, Record<string, { tex
 
 ${startLine}
 
-Чтоб узнать подробнее, <b><a href="https://youtu.be/IqQb4Ld2dlc">смотри видео выше</a></b> или читай <b><a href="{rules_url}">ЭТОТ ФАЙЛ</a></b>, а далее жми кнопку, чтоб вступить! 👇🏼`,
+<b><a href="https://youtu.be/IqQb4Ld2dlc">Смотри видео</a></b> или читай <b><a href="{rules_url}">ЭТОТ ФАЙЛ</a></b>, и жми кнопку, чтоб вступить! 👇🏼`,
     },
     how_to_join: {
       imageUrl: image('gift'),

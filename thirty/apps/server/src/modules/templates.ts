@@ -31,10 +31,15 @@ export const WELCOME_BUTTON = 'Ознакомился, как вступить? 
 /** Кнопки приветствия: «как вступить» — следующее сообщение бота, вопрос — поддержка */
 export const WELCOME_BUTTONS = [
   { text: WELCOME_BUTTON, callback: 'how_to_join' },
-  { text: 'Отзывы', url: 'https://t.me/+L6ES0lLCupFjYjk6' },
+  { ...REVIEWS_BUTTON, text: 'Отзывы' },
   { text: 'Задать вопрос', url: '{support_url}' },
 ];
 export const JOIN_CLUB_BUTTON_TEXT = 'ХОЧУ ВСТУПИТЬ! 😍';
+export const NEW_YEAR_WELCOME_BUTTONS = [
+  { text: JOIN_CLUB_BUTTON_TEXT, callback: 'how_to_join' },
+  { ...REVIEWS_BUTTON, text: 'Читать отзывы' },
+  { text: 'Задать вопрос', url: '{support_url}' },
+];
 export const PAYMENT_CONFIRMED_APP_TEXT = 'Оплата подтверждена 💜 Твой доступ к «30 дням» уже открыт. Приглашения в чаты — в разделе «Моё сообщество».';
 export const TARIFFS_PICK_IMAGE = '{public_url}/img/tariffs-compare-h.jpg';
 const SUPPORT_BUTTON = { text: 'Поддержка', url: '{support_url}' };

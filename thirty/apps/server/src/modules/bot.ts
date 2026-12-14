@@ -6,7 +6,7 @@ import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, telegramPostFromLink, tg, TelegramError } from '../lib/telegram';
-import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
+import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, NEW_YEAR_WELCOME_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
 import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_START_DAY, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
@@ -637,8 +637,9 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
     // Кнопка-ссылка ({ text, url }) — например, личное приглашение в чат; без адреса не показывается
     const newYearJoin = key === 'how_to_join' && period === 'new_year';
+    const newYearWelcome = key === 'welcome' && period === 'new_year';
     const templateButtons: { text: string; screen?: string; url?: string; callback?: string }[] =
-      newYearJoin ? NEW_YEAR_JOIN_BUTTONS
+      newYearWelcome ? NEW_YEAR_WELCOME_BUTTONS : newYearJoin ? NEW_YEAR_JOIN_BUTTONS
         : config.CP_GATEWAY_CHECKOUT_ON && key === 'tariffs_pick' ? TARIFFS_PICK_BUTTONS : tpl.buttons as typeof templateButtons;
     const holidayBroadcast = HOLIDAY_BROADCAST_TEMPLATES.find((message) => message.key === key);
     const keepTariffCallback = Boolean(holidayBroadcast) || DECEMBER_CHALLENGE_BROADCASTS.some((message) => message.key === key);
@@ -700,7 +701,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       .replace('{promo_line}', promoDay ? holidayPromoLine(promoDay) : '');
     const text = render(rawText, vars).replace(/\n{3,}/g, '\n\n').trim();
     const markup = buttons.length ? { inline_keyboard: buttons } : undefined;
-    const videoSent = key === 'welcome' && period === 'new_year' && await copyWelcomeVideo(Number(userId), text, markup, Boolean(previewAt));
+    const videoSent = key === 'welcome' && await copyWelcomeVideo(Number(userId), text, markup, Boolean(previewAt));
     if (!videoSent) {
       const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl.imageUrl ?? (tributeTariffs ? TARIFFS_PICK_IMAGE : null)));
       if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: Number(userId), photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
@@ -814,7 +815,7 @@ export async function sendRulesPdf(chatId: number) {
 
 /** Кнопки шаблона для /start: экран приложения (с реферальным параметром), ссылка или следующее сообщение */
 function welcomeMarkup(raw: unknown, vars: Record<string, string>, startParam?: string) {
-  const list = (raw as { text: string; screen?: string; url?: string; callback?: string }[] | undefined) ?? WELCOME_BUTTONS;
+  const list = (raw ?? WELCOME_BUTTONS) as { text: string; url?: string; callback?: string }[];
   const rows = list
     .map((b) => {
       if (b.callback) return { text: b.text, callback_data: b.callback };
@@ -958,7 +959,6 @@ export async function handleUpdate(update: TgUpdate) {
       if (!isUniqueViolation(e)) throw e;
     });
     const links = await linkVars();
-    const markup = welcomeMarkup(tpl?.buttons, links, safe);
     // Старт в приветствии (07.11): свой ближайший старт и сколько дней до закрытия входа — на день нажатия /start
     const { salesMessageVars } = await import('./promos');
     const { getSetting } = await import('../settings');
@@ -966,9 +966,10 @@ export async function handleUpdate(update: TgUpdate) {
     const now = clock.now();
     const today = localDate(now, tz);
     const period = campaignPeriod(today, now);
+    const markup = welcomeMarkup(period === 'new_year' ? NEW_YEAR_WELCOME_BUTTONS : tpl?.buttons, links, safe);
     const campaign = decemberBotMessage('welcome', today, now) ?? holidayOpening[period]?.welcome;
     const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
-    const videoSent = period === 'new_year' && await copyWelcomeVideo(msg.chat.id, text, markup);
+    const videoSent = await copyWelcomeVideo(msg.chat.id, text, markup);
     if (!videoSent) {
       const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));
       if (image && fitsPhotoCaption(text)) await tg('sendPhoto', { chat_id: msg.chat.id, photo: image, caption: text, parse_mode: 'HTML', reply_markup: markup });
