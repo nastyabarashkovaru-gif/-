@@ -52,7 +52,7 @@ async function start(id: number) {
 
 it('показывает декабрьские сообщения и переключает набор на 1 и 11 января по Москве', async () => {
   clock.set('2026-12-14T18:44:00Z');
-  const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
+  const { nextMarketingStart, promoWindow, salesMessageVars } = await import('../src/modules/promos');
   expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
     '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-01', '2027-01-01', '2027-01-11', '2027-01-11', '2027-01-11', '2027-01-14',
   ]);
@@ -61,6 +61,14 @@ it('показывает декабрьские сообщения и перек
   expect(await promoWindow(promo, new Date('2026-12-17T09:00:00Z'))).toBeNull();
   expect(await promoWindow(promo, new Date('2026-12-31T09:00:00Z'))).not.toBeNull();
   expect(await promoWindow(promo, new Date('2027-01-10T09:00:00Z'))).not.toBeNull();
+  for (const [day, expected] of [
+    ['2026-12-25', 'ЧЕРЕЗ 3 ДНЯ'], ['2026-12-28', 'ЧЕРЕЗ 3 ДНЯ'], ['2026-12-29', 'ЧЕРЕЗ 2 ДНЯ'],
+    ['2026-12-30', 'ЧЕРЕЗ 1 ДЕНЬ'], ['2026-12-31', 'СЕГОДНЯ'],
+    ['2027-01-01', 'ЧЕРЕЗ 3 ДНЯ'], ['2027-01-07', 'ЧЕРЕЗ 3 ДНЯ'], ['2027-01-08', 'ЧЕРЕЗ 3 ДНЯ'],
+    ['2027-01-09', 'ЧЕРЕЗ 2 ДНЯ'], ['2027-01-10', 'ЧЕРЕЗ 1 ДЕНЬ'], ['2027-01-11', 'СЕГОДНЯ'],
+  ] as const) {
+    expect(salesMessageVars(day, new Date(`${day}T10:00:00Z`), 'welcome').days_left).toBe(expected);
+  }
 
   clock.set('2026-11-30T20:59:00Z');
   await start(339);
@@ -101,7 +109,7 @@ it('показывает декабрьские сообщения и перек
   expect(newYearWelcome.body.caption).toContain('<b>«1 месяц = 1 челлендж»</b>');
   expect(newYearWelcome.body.caption).toContain('4️⃣ <b>Нетворкаем</b>');
   expect(newYearWelcome.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
-  expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 17 ДНЕЙ');
+  expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 3 ДНЯ');
   expect(newYearWelcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">Смотри видео</a>');
   expect(newYearWelcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a><\/b>, и жми кнопку, чтоб вступить! 👇🏼$/);
   expect(newYearWelcome.body.reply_markup.inline_keyboard).toEqual([

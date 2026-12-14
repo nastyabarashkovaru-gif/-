@@ -631,7 +631,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     const messageAt = previewAt ?? now;
     const today = localDate(messageAt, await getSetting('flow.timezone'));
     const period = campaignPeriod(today, messageAt);
-    vars = { ...(await linkVars()), ...salesMessageVars(today, messageAt), ...vars };
+    vars = { ...(await linkVars()), ...salesMessageVars(today, messageAt, key), ...vars };
     const tributeTariffs = config.BOT_TRIBUTE_ONLY && key === 'tariffs_pick';
     const tributeCheckout = currentTributeCheckout();
     const appAccessOnly = config.TRIBUTE_VERIFIED_ACCESS && key === 'payment_success';
@@ -968,7 +968,7 @@ export async function handleUpdate(update: TgUpdate) {
     const period = campaignPeriod(today, now);
     const markup = welcomeMarkup(period === 'new_year' ? NEW_YEAR_WELCOME_BUTTONS : tpl?.buttons, links, safe);
     const campaign = decemberBotMessage('welcome', today, now) ?? holidayOpening[period]?.welcome;
-    const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now), rules_url: links.rules_url }, true);
+    const text = render(campaign?.text ?? tpl?.text ?? WELCOME_TEXT, { ...salesMessageVars(today, now, 'welcome'), rules_url: links.rules_url }, true);
     const videoSent = await copyWelcomeVideo(msg.chat.id, text, markup);
     if (!videoSent) {
       const image = await botPhoto(imageUrlOf(campaign?.imageUrl ?? tpl?.imageUrl));

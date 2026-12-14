@@ -6,7 +6,7 @@ import { prisma } from '../db';
 import { badRequest, conflict, notFound } from '../http';
 import { getSetting } from '../settings';
 import { track } from './analytics';
-import { campaignPeriod, campaignPromoDates, campaignSalesWindow } from './decemberCampaign';
+import { JANUARY_FIRST_START, JANUARY_START, campaignPeriod, campaignPromoDates, campaignSalesWindow } from './decemberCampaign';
 
 /**
  * Промокоды возвращают первоначальные акционные цены: открывают окно цены (PriceOffer kind=promo)
@@ -63,10 +63,15 @@ export function daysLeftText(n: number) {
   return `ЧЕРЕЗ ${n} ${w}`;
 }
 
-export function salesMessageVars(today: ISODate, at: Date) {
+export function salesMessageVars(today: ISODate, at: Date, templateKey?: string) {
   const window = campaignSalesWindow(today, at);
   const start = window?.start ?? nextMarketingStart(today, at);
-  return { start_date: humanDate(start).toUpperCase(), days_left: daysLeftText(daysBetween(today, window?.closesOn ?? start)) };
+  const daysUntilClose = daysBetween(today, window?.closesOn ?? start);
+  const capWelcomeCountdown = templateKey === 'welcome' && (window?.start === JANUARY_FIRST_START || window?.start === JANUARY_START);
+  return {
+    start_date: humanDate(start).toUpperCase(),
+    days_left: daysLeftText(capWelcomeCountdown ? Math.min(daysUntilClose, 3) : daysUntilClose),
+  };
 }
 
 /** Окно действия промокода, в которое попадает момент now; null — сейчас не действует */
