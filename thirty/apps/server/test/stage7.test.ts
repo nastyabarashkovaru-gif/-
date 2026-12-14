@@ -51,6 +51,7 @@ async function start(id: number) {
 }
 
 it('показывает декабрьские сообщения и переключает набор на 1 и 11 января по Москве', async () => {
+  clock.set('2026-12-14T18:44:00Z');
   const { nextMarketingStart, promoWindow } = await import('../src/modules/promos');
   expect(['2026-12-01', '2026-12-02', '2026-12-05', '2026-12-06', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-11', '2027-01-12'].map((day) => nextMarketingStart(day))).toEqual([
     '2026-12-01', '2026-12-05', '2026-12-05', '2026-12-09', '2026-12-09', '2026-12-14', '2026-12-14', '2026-12-14', '2027-01-01', '2027-01-01', '2027-01-11', '2027-01-11', '2027-01-11', '2027-01-14',
@@ -73,7 +74,7 @@ it('показывает декабрьские сообщения и перек
   expect(welcome.body.caption).toContain('<b>ОТКРЫВАЙ <a href="https://youtu.be/IqQb4Ld2dlc">ВИДЕО</a></b>');
   expect(welcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
 
-  clock.set('2026-12-14T20:52:00Z');
+  clock.set('2026-12-14T18:37:00Z');
   await start(341);
   expect(calls.at(-1)?.body.photo).toMatch(/bot-welcome-december-2026\.jpg$/);
   expect(calls.at(-1)?.body.caption).toContain('<b>СТАРТ УЖЕ 14 ДЕКАБРЯ 🔥‼️</b>');
@@ -89,18 +90,18 @@ it('показывает декабрьские сообщения и перек
   expect(join.body.caption).toContain('<b>ЖМИ КНОПКУ НИЖЕ:</b>');
   expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
 
-  clock.set('2026-12-14T20:59:00Z');
+  clock.set('2026-12-14T18:44:00Z');
   await runPrePurchaseChains();
   expect(calls.some(({ body }) => body.chat_id === 341 && String(body.photo).endsWith('/img/bot-join-december-2026.jpg'))).toBe(true);
 
-  clock.set('2026-12-14T21:00:00Z');
+  clock.set('2026-12-14T18:45:00Z');
   await start(342);
   const newYearWelcome = calls.at(-1)!;
   expect(newYearWelcome.body.photo).toMatch(/holiday-new-year\.jpg$/);
   expect(newYearWelcome.body.caption).toContain('<b>«1 месяц = 1 челлендж»</b>');
   expect(newYearWelcome.body.caption).toContain('4️⃣ <b>Нетворкаем</b>');
   expect(newYearWelcome.body.caption).toContain('СТАРТУЕМ УЖЕ 1 ЯНВАРЯ');
-  expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 16 ДНЕЙ');
+  expect(newYearWelcome.body.caption).toContain('Вход закроется ЧЕРЕЗ 17 ДНЕЙ');
   expect(newYearWelcome.body.caption).toContain('<a href="https://youtu.be/IqQb4Ld2dlc">смотри видео выше</a>');
   expect(newYearWelcome.body.caption).toMatch(/\/docs\/pravila-kluba\.pdf">ЭТОТ ФАЙЛ<\/a>/);
   const tap = (data: string, userId = 342) => app.inject({
@@ -120,6 +121,9 @@ it('показывает декабрьские сообщения и перек
   ]);
   expect((await tap(newYearJoin.body.reply_markup.inline_keyboard[0][0].callback_data)).statusCode).toBe(200);
   expect(sent().at(-1)).toMatch(/выбери свой тариф/i);
+  expect((await api('GET', '/api/checkout/preview?tariff=m1', 342)).body).toMatchObject({
+    startsOn: '2027-01-01', tariff: { price: 999 }, flows: [{ startsOn: '2027-01-01' }],
+  });
   clock.set('2026-12-14T21:00:01Z');
   expect((await tap('holiday_inside')).statusCode).toBe(200);
   expect(sent().at(-1)).toMatch(/выбери свой тариф/i);

@@ -35,7 +35,7 @@ export const MARKETING_START_MOVED: Record<string, ISODate> = { '2026-11-23': '2
 export const MARKETING_START_CLOSED: Record<string, string> = { '2026-11-19': '2026-11-19T16:18:00Z' };
 
 export function nextMarketingStart(today: ISODate, at: Date = clock.now()): ISODate {
-  const seasonal = campaignSalesWindow(today);
+  const seasonal = campaignSalesWindow(today, at);
   if (seasonal) return seasonal.start;
   if (today <= MARKETING_START_ANCHOR && !Object.values(MARKETING_START_MOVED).some((d) => d < MARKETING_START_ANCHOR)) return MARKETING_START_ANCHOR;
   const days = Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${MARKETING_START_ANCHOR}T00:00:00Z`)) / 86_400_000);
@@ -64,7 +64,7 @@ export function daysLeftText(n: number) {
 }
 
 export function salesMessageVars(today: ISODate, at: Date) {
-  const window = campaignSalesWindow(today);
+  const window = campaignSalesWindow(today, at);
   const start = window?.start ?? nextMarketingStart(today, at);
   return { start_date: humanDate(start).toUpperCase(), days_left: daysLeftText(daysBetween(today, window?.closesOn ?? start)) };
 }
@@ -75,7 +75,7 @@ export async function promoWindow(p: Promo, now = clock.now()): Promise<{ from: 
   if (p.window === 'flow_start') {
     const tz = await getSetting('flow.timezone');
     const today = localDate(now, tz);
-    if (p.code === 'СТАРТ' && campaignPeriod(today) !== 'standard') {
+    if (p.code === 'СТАРТ' && campaignPeriod(today, now) !== 'standard') {
       const dates = campaignPromoDates(today);
       return dates ? { from: startOfLocalDay(dates.from, tz), to: dayDeadline(dates.through, tz) } : null;
     }
