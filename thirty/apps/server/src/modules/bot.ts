@@ -540,10 +540,11 @@ async function copyWelcomeVideo(chatId: number, text: string, markup: unknown, p
   const { getSetting } = await import('../settings');
   const source = telegramPostFromLink(await getSetting('bot.newYearWelcomeVideo'));
   if (!source) return false;
-  const hasCaption = fitsPhotoCaption(text);
+  const videoCaption = text.replace(/<a href="https:\/\/(?:youtu\.be|(?:www\.|m\.)?youtube\.com)\/[^"]*">([^<]*)<\/a>/gi, '$1');
+  const hasCaption = fitsPhotoCaption(videoCaption);
   try {
     await tg('copyMessage', {
-      ...source, chat_id: chatId, caption: hasCaption ? text : '', parse_mode: 'HTML',
+      ...source, chat_id: chatId, caption: hasCaption ? videoCaption : '', parse_mode: 'HTML',
       reply_markup: hasCaption ? markup : undefined,
     });
   } catch (error) {
@@ -553,7 +554,7 @@ async function copyWelcomeVideo(chatId: number, text: string, markup: unknown, p
     return false;
   }
   if (!hasCaption) {
-    await tg('sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
+    await tg('sendMessage', { chat_id: chatId, text: videoCaption, parse_mode: 'HTML', reply_markup: markup, link_preview_options: { is_disabled: true } });
   }
   return true;
 }

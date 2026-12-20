@@ -194,6 +194,10 @@ it('владелица может поставить видео в привет�
       reply_markup: { inline_keyboard: expect.arrayContaining([[{ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: 'how_to_join' }]]) },
     },
   });
+  expect(calls.at(-1)?.body.caption).toContain('😍 <b>ЧТО ИМЕННО МЫ ДЕЛАЕМ ВНУТРИ:</b>');
+  expect(calls.at(-1)?.body.caption).toContain('<b>Смотри видео</b> или читай');
+  expect(calls.at(-1)?.body.caption).toContain('/docs/pravila-kluba.pdf">ЭТОТ ФАЙЛ');
+  expect(calls.at(-1)?.body.caption).not.toMatch(/youtu\.be|youtube\.com/);
   expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
   expect(await sendTemplate(386n, 'welcome', {}, 'test:video-preview', new Date('2026-12-30T10:00:00Z'))).toBe('sent');
   expect(calls.at(-1)).toMatchObject({
@@ -212,7 +216,10 @@ it('владелица может поставить видео в привет�
     clock.set(at);
     await start(id);
     expect(calls).toContainEqual(expect.objectContaining({ method: 'copyMessage', body: expect.objectContaining({ chat_id: id, message_id: 42 }) }));
-    expect(calls.some(({ body }) => String(body.caption ?? body.text ?? '').includes(text))).toBe(true);
+    const welcomeText = calls.map(({ body }) => String(body.caption ?? body.text ?? '')).join('\n');
+    expect(welcomeText).toContain(text);
+    expect(welcomeText).toContain('/docs/pravila-kluba.pdf">ЭТОТ ФАЙЛ');
+    expect(welcomeText).not.toMatch(/youtu\.be|youtube\.com/);
     expect(calls.some(({ method }) => method === 'sendPhoto')).toBe(false);
   }
   clock.set('2026-12-15T13:00:00Z');
