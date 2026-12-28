@@ -246,6 +246,39 @@ it('разовая сверка удаляет из общего чата тол
   expect(calls.filter((c) => c.method === 'unbanChatMember')).toHaveLength(1);
 });
 
+it('блокирует неоплаченный доступ во всех чатах и открывает приглашение после оплаты', async () => {
+  clock.set('2026-12-28T10:00:00Z');
+  const { enforceClubBilling } = await import('../src/jobs/clubBillingEnforcement');
+  const { inviteLinkFor } = await import('../src/modules/chats');
+  const base = await grantMembership(8130, NOV, 'm1');
+  const month = new Date(NOV);
+  const old = await prisma.subscription.create({ data: { userId: 8130, tariffId: 'm1', status: 'expired', renewalPrice: 999, paidFromFlow: month, paidThroughFlow: month } });
+  await prisma.flowMembership.update({ where: { id: base.id }, data: { subscriptionId: old.id, startsOn: null, status: 'reserved' } });
+  const current = await paidUser(8131, '2026-12-01');
+  const chat = await prisma.telegramChat.create({ data: { kind: 'flow', flowId: current.flowId, title: 'Клуб', telegramChatId: -10051n } });
+  const channel = await prisma.telegramChat.create({ data: { kind: 'channel', title: 'Материалы', telegramChatId: -10052n } });
+  await prisma.chatMembership.createMany({ data: [
+    { userId: 8130, chatId: chat.id, status: 'joined' }, { userId: 8130, chatId: channel.id, status: 'joined' },
+    { userId: 8131, chatId: chat.id, status: 'joined' },
+  ] });
+  const bans = new Set<number>();
+  setTelegramTransport(async (method, body) => {
+    calls.push({ method, body });
+    const target = Number(body.chat_id);
+    if (method === 'banChatMember') { bans.add(target); return true as never; }
+    if (method === 'unbanChatMember') { bans.delete(target); return true as never; }
+    if (method === 'createChatInviteLink') return { invite_link: 'https://t.me/+new_access' } as never;
+    return { status: bans.has(target) ? 'kicked' : 'member' } as never;
+  });
+  expect(await enforceClubBilling()).toMatchObject({ accountsChecked: 2, accountsBlocked: 1 });
+  expect(calls.filter((c) => c.method === 'banChatMember').map((c) => c.body.user_id)).toEqual([8130, 8130]);
+  expect((await api('GET', '/api/me', 8130)).body.membership).toBeNull();
+  expect((await api('GET', '/api/me', 8131)).body.membership).not.toBeNull();
+  await paidUser(8130, '2026-12-01');
+  expect(await inviteLinkFor(8130n, channel.id, { fromApp: true })).toMatchObject({ url: 'https://t.me/+new_access' });
+  expect(calls.find((c) => c.method === 'unbanChatMember')?.body).toMatchObject({ chat_id: -10052, user_id: 8130, only_if_banned: true });
+});
+
 describe('бадди (критерий №8)', () => {
   it('админ может найти, вручную объединить и распустить пару без автоподбора', async () => {
     clock.set('2026-11-12T09:00:00Z');

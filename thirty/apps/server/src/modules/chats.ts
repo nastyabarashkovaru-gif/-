@@ -9,6 +9,7 @@ import { getSetting } from '../settings';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { track } from './analytics';
 import { LIVE_STATUSES } from './billing';
+import { BILLING_BLOCKED, clubBillingBlocked, hasClubBillingAccess } from './clubBillingAccess';
 
 const FLOW_CHAT_GRACE_DAYS = 7;
 
@@ -18,6 +19,7 @@ const FLOW_CHAT_GRACE_DAYS = 7;
  * — тематические чаты: любому с действующей оплаченной подпиской.
  */
 export async function accessibleChats(userId: bigint, now = clock.now()): Promise<TelegramChat[]> {
+  if (await clubBillingBlocked(userId)) return [];
   const tz = await getSetting('flow.timezone');
   const today = localDate(now, tz);
   const accessUntil = { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: now } }] };
@@ -69,7 +71,13 @@ export async function inviteLinkFor(userId: bigint, chatId: string, { fromApp = 
   const chat = chats.find((c) => c.id === chatId);
   if (!chat) throw forbidden('no_access', 'Чат доступен только участникам с оплаченным доступом');
   const where = { chatId_userId: { chatId, userId } };
-  const existing = await prisma.chatMembership.findUnique({ where });
+  let existing = await prisma.chatMembership.findUnique({ where });
+  if (existing?.status === BILLING_BLOCKED && chat.telegramChatId) {
+    if (!(await hasClubBillingAccess(userId))) throw forbidden('no_access', 'Доступ к чату откроется после оплаты');
+    await tg('unbanChatMember', { chat_id: Number(chat.telegramChatId), user_id: Number(userId), only_if_banned: true });
+    await prisma.chatMembership.updateMany({ where: { chatId, userId, status: BILLING_BLOCKED }, data: { status: 'removed', inviteLink: null } });
+    existing = await prisma.chatMembership.findUnique({ where });
+  }
   if (existing?.status === 'joined') return { url: null, joined: true };
   // Демо: настоящих чатов нет, ссылку не создаём
   if (config.DEMO_MODE) return { url: null, joined: false, demo: true };
@@ -160,12 +168,12 @@ export async function onChatMemberUpdate(tgChatId: number, tgUserId: number, sta
   const chat = await prisma.telegramChat.findUnique({ where: { telegramChatId: BigInt(tgChatId) } });
   if (!chat) return;
   const userId = BigInt(tgUserId);
-  if (chat.active && status === 'member' && await prisma.tributeEntitlement.findFirst({ where: { userId }, select: { userId: true } })) {
+  if (chat.active && ['flow', 'topic', 'channel'].includes(chat.kind) && status === 'member') {
     const data = { status: 'joined' as const, joinedAt: clock.now(), removedAt: null };
     await prisma.chatMembership.upsert({ where: { chatId_userId: { chatId: chat.id, userId } }, create: { chatId: chat.id, userId, ...data }, update: data });
   }
   if (status === 'left' || status === 'kicked') {
-    await prisma.chatMembership.updateMany({ where: { chatId: chat.id, userId }, data: { status: 'removed', removedAt: clock.now() } });
+    await prisma.chatMembership.updateMany({ where: { chatId: chat.id, userId, status: { not: BILLING_BLOCKED } }, data: { status: 'removed', removedAt: clock.now() } });
     // Вышел из общего чата клуба: доступ по Tribute закрывается (07.11)
     if (chat.kind === 'flow') await (await import('./tribute')).onClubChatLeft(userId);
   }
