@@ -38,6 +38,11 @@ async function main() {
   // Группы, ставшие супергруппами, получают новый номер (иначе ссылки, заявки и проверки чата не работают)
   void import('./lib/telegram').then((m) => m.fixMigratedChats()).catch((e) => console.warn('[telegram] migrate', e));
   await setupAdminBot();
+  if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
+    void import('./jobs/clubChatCleanup').then((m) => m.cleanUpExpiredClubMembers())
+      .then((result) => { if (result) console.log('[club-chat-cleanup-2026-12-28]', JSON.stringify(result)); })
+      .catch((error: Error) => console.warn('[club-chat-cleanup-2026-12-28] failed', error.message));
+  }
   if (process.env.CHAIN_TEST) {
     const { chainTestUsers } = await import('./modules/chainTest');
     console.log(`[chain-test] режим проверки цепочки включён для: ${[...(await chainTestUsers())].join(', ') || 'никого'}`);
