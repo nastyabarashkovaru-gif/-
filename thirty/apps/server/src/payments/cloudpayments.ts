@@ -53,6 +53,20 @@ export function sharesCloudPaymentsTerminal() {
   return Boolean(config.CP_GATEWAY_PUBLIC_ID && config.CP_GATEWAY_PUBLIC_ID === config.CP_PUBLIC_ID);
 }
 
+/** Read only: CloudPayments explicitly reports whether an invoice has any transaction. */
+export async function cloudPaymentsInvoiceStatus(invoiceId: string, gateway: boolean) {
+  if (!config.CP_PUBLIC_ID || !config.CP_API_SECRET || (gateway && !sharesCloudPaymentsTerminal())) return 'unverified';
+  const response = await fetch(`${API}/v2/payments/find`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Basic ${Buffer.from(`${config.CP_PUBLIC_ID}:${config.CP_API_SECRET}`).toString('base64')}` },
+    body: JSON.stringify({ InvoiceId: invoiceId }), signal: AbortSignal.timeout(12_000), redirect: 'error',
+  });
+  if (!response.ok) return 'unverified';
+  const data = await response.json() as { Success?: boolean; Message?: string; Model?: { Status?: string } };
+  if (data.Success === false && data.Message?.trim().toLowerCase() === 'not found') return 'no_transaction';
+  if (data.Success === true && data.Model?.Status === 'Completed') return 'paid';
+  return data.Success === true ? 'transaction_requires_review' : 'unverified';
+}
+
 export function cloudPaymentsDescription(months: number) {
   return `Тариф "${months * 30}" (Оказание услуг доп.образования согл. патента N4205250008004)`;
 }

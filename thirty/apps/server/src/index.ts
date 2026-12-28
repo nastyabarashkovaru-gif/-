@@ -42,6 +42,9 @@ async function main() {
     void import('./jobs/clubBillingEnforcement').then((m) => m.runInitialClubBillingEnforcement())
       .then((result) => { if (result) console.log('[club-billing-enforcement-initial]', JSON.stringify(result)); })
       .catch((error: Error) => console.warn('[club-billing-enforcement-initial] failed', error.message));
+    void import('./jobs/clubBillingEnforcement').then((m) => m.reviewReportedPendingOrder())
+      .then((result) => { if (result) console.log('[club-reported-order-review]', JSON.stringify(result)); })
+      .catch(() => console.warn('[club-reported-order-review] failed'));
   }
   if (process.env.CHAIN_TEST) {
     const { chainTestUsers } = await import('./modules/chainTest');
