@@ -30,12 +30,7 @@ export const TASKS: Task[] = [
   { name: 'buddy', everyMin: 5, run: buddyMatching },
   { name: 'leaderboard', everyMin: 10, run: leaderboards },
   { name: 'finalize', everyMin: 30, run: finalizeFlows },
-  { name: 'chats-cleanup', everyMin: 15, run: async () => {
-    if (config.NODE_ENV !== 'production' || config.DEMO_MODE) return removeExpiredMembers();
-    const summary = await (await import('./clubBillingEnforcement')).enforceClubBilling();
-    if (summary && summary.chats.some((chat) => chat.removed || chat.failed)) console.log('[club-billing-enforcement-scheduled]', JSON.stringify(summary));
-    return summary;
-  } },
+  ...(config.NODE_ENV !== 'production' || config.DEMO_MODE ? [{ name: 'chats-cleanup', everyMin: 15, run: removeExpiredMembers }] : []),
   { name: 'chains-pre', everyMin: 1, run: () => runPrePurchaseChains() },
   { name: 'holiday-broadcasts', everyMin: 1, run: runHolidayBroadcasts },
   { name: 'december-challenge-broadcast', everyMin: 1, run: runDecemberChallengeBroadcast },

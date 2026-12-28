@@ -254,6 +254,8 @@ it('блокирует неоплаченный доступ во всех ча�
   const month = new Date(NOV);
   const old = await prisma.subscription.create({ data: { userId: 8130, tariffId: 'm1', status: 'expired', renewalPrice: 999, paidFromFlow: month, paidThroughFlow: month } });
   await prisma.flowMembership.update({ where: { id: base.id }, data: { subscriptionId: old.id, startsOn: null, status: 'reserved' } });
+  await prisma.user.create({ data: { id: 8132, firstName: 'Старая ссылка' } });
+  await prisma.subscription.create({ data: { userId: 8132, tariffId: 'm1', status: 'expired', renewalPrice: 999, paidFromFlow: month, paidThroughFlow: month } });
   const current = await paidUser(8131, '2026-12-01');
   const chat = await prisma.telegramChat.create({ data: { kind: 'flow', flowId: current.flowId, title: 'Клуб', telegramChatId: -10051n } });
   const channel = await prisma.telegramChat.create({ data: { kind: 'channel', title: 'Материалы', telegramChatId: -10052n } });
@@ -261,17 +263,20 @@ it('блокирует неоплаченный доступ во всех ча�
     { userId: 8130, chatId: chat.id, status: 'joined' }, { userId: 8130, chatId: channel.id, status: 'joined' },
     { userId: 8131, chatId: chat.id, status: 'joined' },
   ] });
-  const bans = new Set<number>();
+  const bans = new Set<string>();
   setTelegramTransport(async (method, body) => {
     calls.push({ method, body });
-    const target = Number(body.chat_id);
+    const target = `${body.chat_id}:${body.user_id}`;
     if (method === 'banChatMember') { bans.add(target); return true as never; }
     if (method === 'unbanChatMember') { bans.delete(target); return true as never; }
     if (method === 'createChatInviteLink') return { invite_link: 'https://t.me/+new_access' } as never;
-    return { status: bans.has(target) ? 'kicked' : 'member' } as never;
+    return { status: bans.has(target) ? 'kicked' : target === '-10052:8132' ? 'left' : 'member' } as never;
   });
-  expect(await enforceClubBilling()).toMatchObject({ accountsChecked: 2, accountsBlocked: 1 });
-  expect(calls.filter((c) => c.method === 'banChatMember').map((c) => c.body.user_id)).toEqual([8130, 8130]);
+  expect(await enforceClubBilling()).toMatchObject({ accountsChecked: 3, accountsBlocked: 2 });
+  expect(calls.filter((c) => c.method === 'banChatMember').map((c) => Number(c.body.user_id)).sort()).toEqual([8130, 8130, 8132]);
+  calls = [];
+  expect(await enforceClubBilling()).toMatchObject({ accountsChecked: 3, accountsBlocked: 0 });
+  expect(calls.filter((c) => c.method === 'getChatMember')).toHaveLength(0);
   expect((await api('GET', '/api/me', 8130)).body.membership).toBeNull();
   expect((await api('GET', '/api/me', 8131)).body.membership).not.toBeNull();
   await paidUser(8130, '2026-12-01');

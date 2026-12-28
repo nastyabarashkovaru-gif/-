@@ -26,9 +26,14 @@ export async function hasClubBillingAccess(userId: bigint, now = clock.now()) {
 }
 
 export async function clubBillingBlocked(userId: bigint) {
+  const now = clock.now();
+  const month = toDbDate(startOfMonth(localDate(now, await getSetting('flow.timezone'))));
   const [marker, expired] = await Promise.all([
     prisma.chatMembership.findFirst({ where: { userId, status: BILLING_BLOCKED }, select: { userId: true } }),
-    prisma.subscription.findFirst({ where: { userId, status: 'expired', test: false }, select: { id: true } }),
+    prisma.subscription.findFirst({ where: { userId, test: false, OR: [
+      { status: 'expired' }, { tributeExpiresAt: { lte: now } },
+      { tributeExpiresAt: null, giftFromChallengeStart: false, paidThroughFlow: { lt: month } },
+    ] }, select: { id: true } }),
   ]);
-  return Boolean((marker || expired) && !(await hasClubBillingAccess(userId)));
+  return Boolean((marker || expired) && !(await hasClubBillingAccess(userId, now)));
 }
