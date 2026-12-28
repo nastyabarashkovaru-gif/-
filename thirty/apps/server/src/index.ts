@@ -38,13 +38,13 @@ async function main() {
   // Группы, ставшие супергруппами, получают новый номер (иначе ссылки, заявки и проверки чата не работают)
   void import('./lib/telegram').then((m) => m.fixMigratedChats()).catch((e) => console.warn('[telegram] migrate', e));
   await setupAdminBot();
+  let stopClubBilling: (() => void) | undefined;
   if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
-    void import('./jobs/clubBillingEnforcement').then((m) => m.runInitialClubBillingEnforcement())
-      .then((result) => { if (result) console.log('[club-billing-enforcement-initial]', JSON.stringify(result)); })
-      .catch((error: Error) => console.warn('[club-billing-enforcement-initial] failed', error.message));
-    void import('./jobs/clubBillingEnforcement').then((m) => m.reviewReportedPendingOrder())
-      .then((result) => { if (result) console.log('[club-reported-order-review]', JSON.stringify(result)); })
-      .catch(() => console.warn('[club-reported-order-review] failed'));
+    const { startClubBillingEnforcement, inspectReportedSabinaCharge } = await import('./jobs/clubBillingEnforcement');
+    if (config.SCHEDULER) stopClubBilling = startClubBillingEnforcement();
+    void inspectReportedSabinaCharge()
+      .then((result) => { if (result) console.log('[club-reported-charge-2026-12-29]', JSON.stringify(result)); })
+      .catch(() => console.warn('[club-reported-charge-2026-12-29] failed'));
   }
   if (process.env.CHAIN_TEST) {
     const { chainTestUsers } = await import('./modules/chainTest');
@@ -58,6 +58,7 @@ async function main() {
   if (config.PAYMENT_PROVIDER === 'cloudpayments' && !config.CP_GATEWAY_CHECKOUT_ON) await checkCloudPaymentsKeys();
   if (config.SCHEDULER) startScheduler();
   const stop = async () => {
+    stopClubBilling?.();
     await app.close();
     await prisma.$disconnect();
     process.exit(0);

@@ -779,7 +779,7 @@ interface TgUpdate {
   message?: { message_id: number; chat: { id: number; type: string; title?: string }; from?: { id: number; first_name?: string; username?: string }; text?: string; migrate_to_chat_id?: number };
   chat_join_request?: { chat: { id: number; title?: string }; from: { id: number; first_name?: string }; invite_link?: { invite_link: string; name?: string; creator?: { id: number; is_bot?: boolean } } };
   my_chat_member?: { chat: { id: number; type: string; title?: string }; new_chat_member: { status: string } };
-  chat_member?: { chat: { id: number }; new_chat_member: { user: { id: number }; status: string } };
+  chat_member?: { chat: { id: number }; new_chat_member: { user: { id: number }; status: string; is_member?: boolean } };
   callback_query?: { id: string; from: { id: number }; data?: string; message?: { chat: { id: number } } };
 }
 
@@ -885,7 +885,8 @@ export async function handleUpdate(update: TgUpdate) {
   }
   if (update.chat_member) {
     const { onChatMemberUpdate } = await import('./chats');
-    return onChatMemberUpdate(update.chat_member.chat.id, update.chat_member.new_chat_member.user.id, update.chat_member.new_chat_member.status);
+    const { chat, new_chat_member: member } = update.chat_member;
+    return onChatMemberUpdate(chat.id, member.user.id, member.status === 'restricted' && member.is_member ? 'member' : member.status);
   }
   if (update.my_chat_member) {
     // Бота добавили в группу или канал — запоминаем, чтобы админ привязал в «Чатах» (бот не создаёт их сам)
