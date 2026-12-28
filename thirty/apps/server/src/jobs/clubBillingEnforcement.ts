@@ -42,25 +42,34 @@ async function reconcileClubChats(allKnownParticipants: boolean, review?: { user
     if (!pending.has(id) && !(await hasClubBillingAccess(id, now))) unpaid.add(id);
   }
 
-  const summary = { accountsChecked: allUsers.size, accountsBlocked: 0, paymentReview: [...allUsers].filter((id) => pending.has(id)).length, exampleBlockedIn: 0, chats: [] as { title: string; removed: number; failed: number }[] };
+  const summary = {
+    accountsChecked: allUsers.size, accountsBlocked: 0, paymentReview: [...allUsers].filter((id) => pending.has(id)).length, exampleBlockedIn: 0,
+    chats: [] as { title: string; removed: number; blockedOutsideChat: number; alreadyBlocked: number; failed: number }[],
+  };
   const blocked = new Set<bigint>();
   for (const chat of chats) {
-    const counts = { title: chat.title, removed: 0, failed: 0 };
+    const counts = { title: chat.title, removed: 0, blockedOutsideChat: 0, alreadyBlocked: 0, failed: 0 };
     const chatId = Number(chat.telegramChatId);
     const candidates = allKnownParticipants || review ? unpaid : new Set(recorded.filter((row) => row.chatId === chat.id && unpaid.has(row.userId)).map((row) => row.userId));
     for (const userId of candidates) {
       try {
         const target = { chat_id: chatId, user_id: Number(userId) };
         const member = await tg<ChatMember>('getChatMember', target);
+        if (review && member.status === 'kicked') {
+          counts.alreadyBlocked++;
+          continue;
+        }
         const ordinaryMember = member.status === 'member' || (member.status === 'restricted' && member.is_member === true);
-        if (!ordinaryMember || member.user?.is_bot || await hasClubBillingAccess(userId)) continue;
+        const wasOutside = Boolean(review && member.status === 'left');
+        if ((!ordinaryMember && !wasOutside) || member.user?.is_bot || await hasClubBillingAccess(userId)) continue;
         const where = { chatId_userId: { chatId: chat.id, userId } };
         const accepted = await tg<boolean>('banChatMember', { ...target, revoke_messages: false });
         if (!accepted) throw new Error('club_ban_rejected');
         const data = { status: BILLING_BLOCKED, inviteLink: null, removedAt: clock.now() };
         await prisma.chatMembership.upsert({ where, create: { userId, chatId: chat.id, ...data }, update: data });
         if ((await tg<ChatMember>('getChatMember', target)).status !== 'kicked') throw new Error('club_ban_unverified');
-        counts.removed++;
+        if (wasOutside) counts.blockedOutsideChat++;
+        else counts.removed++;
         blocked.add(userId);
         if (userId === reportedAccount?.id) summary.exampleBlockedIn++;
       } catch (error) {
@@ -85,7 +94,7 @@ export async function runInitialClubBillingEnforcement() {
 }
 
 export async function reviewReportedPendingOrder() {
-  const key = 'maintenance.clubBillingReportedOrder.2026-12-28';
+  const key = 'maintenance.clubBillingReportedOrder.2026-12-28.verification';
   if (await prisma.setting.findUnique({ where: { key }, select: { key: true } })) return null;
   if (localDate(clock.now(), await getSetting('flow.timezone')) !== '2026-12-28') return null;
   const user = await prisma.user.findFirst({ where: { username: { equals: 'moringes', mode: 'insensitive' } }, select: { id: true } });
