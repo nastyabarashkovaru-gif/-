@@ -1006,14 +1006,15 @@ async function cancelStart(userId: bigint, chatId: number) {
     return;
   }
   if (!s.autoRenew) {
-    await tg('sendMessage', { chat_id: chatId, text: `Автопродление уже отключено ✅\n\nНовых списаний не будет, доступ сохранится до ${humanDate(s.paidUntil, true)}.` });
+    const access = s.paidUntil ? `Доступ сохранится до ${humanDate(s.paidUntil, true)}.` : 'Доступ действует 30 дней с выбранной даты старта.';
+    await tg('sendMessage', { chat_id: chatId, text: `Автопродление отключено ✅\n\nНовых списаний не будет. ${access}` });
     return;
   }
   const next = s.nextCharge ? `\nСледующее списание: <b>${humanDate(s.nextCharge.date, true)} · ${s.nextCharge.amount} ₽</b>` : '';
   await tg('sendMessage', {
     chat_id: chatId,
     parse_mode: 'HTML',
-    text: `<b>Отмена автопродления</b>\n\nТвой тариф: ${escHtml(s.tariffTitle)}${next}\n\nПосле отмены новых списаний не будет, а доступ к сообществу сохранится до <b>${humanDate(s.paidUntil, true)}</b>.`,
+    text: `<b>Отмена автопродления</b>\n\nТвой тариф: ${escHtml(s.tariffTitle)}${next}\n\nПосле отмены новых списаний не будет, а доступ к сообществу сохранится до <b>${humanDate(s.paidUntil ?? s.paidFrom, true)}</b>.`,
     reply_markup: { inline_keyboard: [[{ text: 'Отменить автопродление', callback_data: 'cancel_sub' }], [{ text: 'Я остаюсь 💜', callback_data: 'cancel_keep' }]] },
   });
 }

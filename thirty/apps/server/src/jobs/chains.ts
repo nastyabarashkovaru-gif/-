@@ -221,7 +221,7 @@ export async function runPostPurchaseChains(now = clock.now(), send: Send = send
       }
     }
   }
-  const ending = await prisma.subscription.findMany({ where: { status: 'canceled_at_period_end' } });
+  const ending = await prisma.subscription.findMany({ where: { status: 'canceled_at_period_end', giftFromChallengeStart: false } });
   for (const s of ending) {
     const paidUntil = addDays(flowBounds(fromDbDate(s.paidThroughFlow)).endsOn, 1);
     if (addDays(paidUntil, -7) === today) await send(s.userId, 'period_ending', { date: humanDate(paidUntil, true) }, `period_ending:${s.id}`);

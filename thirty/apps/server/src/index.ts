@@ -30,6 +30,7 @@ async function main() {
       await giftLinkOnce('one-month-for-two-2026-12-07', 'm1', 1, 2);
       await giftLinkOnce('one-month-for-one-2026-12-07', 'm1', 1);
       await giftLinkOnce('one-month-unlimited-five-days-2026-12-08', 'm1', 1, null, 5);
+      await giftLinkOnce('one-month-for-one-2026-12-28', 'm1', 1, 1, undefined, true);
     }
     await giftLinkOnce('curly_bob', 'm3', 3);
     await giftLinkOnce('perehod-3m', 'm3', 3, 500);

@@ -9,7 +9,7 @@ import { AppBar, Avatar, Empty, ErrorState, Header, Loading, Popup, Screen, erro
 import { catTitle, useMembership } from '../reg/Registration';
 
 interface SubSummary {
-  subscription: { status: string; tariffTitle: string; months: number; goalLimit: number | null; price: number; regularPrice: number; autoRenew: boolean; paidFrom: string; paidUntil: string; nextCharge: { date: string; amount: number } | null; canResume: boolean; viaTribute?: boolean } | null;
+  subscription: { status: string; tariffTitle: string; months: number; goalLimit: number | null; price: number; regularPrice: number; autoRenew: boolean; paidFrom: string; paidUntil: string | null; nextCharge: { date: string; amount: number } | null; canResume: boolean; viaTribute?: boolean } | null;
   payments: { id: string; kind: string; amount: number; status: string; paidAt: string | null; createdAt: string }[];
 }
 
@@ -83,7 +83,7 @@ export function MySubscription() {
               ) : s.nextCharge ? (
                 <div className="row between small"><span className="muted">Следующее списание</span><span>{humanDate(s.nextCharge.date, true)} · {rub(s.nextCharge.amount)}</span></div>
               ) : (
-                <div className="muted small">{s.status === 'expired' ? 'Подписка закончилась.' : `Автопродление отключено — доступ сохранится до ${humanDate(s.paidUntil, true)}.`}</div>
+                <div className="muted small">{s.status === 'expired' ? 'Подписка закончилась.' : s.paidUntil ? `Автопродление отключено — доступ сохранится до ${humanDate(s.paidUntil, true)}.` : 'Доступ действует 30 дней с выбранной даты старта.'}</div>
               )}
               {s.status === 'past_due' && (
                 <button className="btn btn-primary" onClick={async () => {

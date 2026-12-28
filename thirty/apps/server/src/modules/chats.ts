@@ -23,12 +23,15 @@ export async function accessibleChats(userId: bigint, now = clock.now()): Promis
   const accessUntil = { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: now } }] };
   const memberships = await prisma.flowMembership.findMany({
     where: { userId, status: { not: 'revoked' }, OR: [{ subscriptionId: null }, { subscription: accessUntil }] },
-    include: { flow: true },
+    include: { flow: true, subscription: { select: { giftFromChallengeStart: true, status: true } } },
   });
-  const flowIds = memberships
+  const available = memberships.filter((m) => !m.subscription?.giftFromChallengeStart ||
+    (m.subscription.status !== 'expired' && memberWindow(m, now).phase !== 'finished'));
+  const flowIds = available
     .filter((m) => addDays(memberWindow(m, now).end, FLOW_CHAT_GRACE_DAYS) >= today)
     .map((m) => m.flowId);
-  const live = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] }, ...accessUntil } });
+  const activeSubscription = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] }, ...accessUntil } });
+  const live = activeSubscription?.giftFromChallengeStart && !available.some((m) => m.subscriptionId === activeSubscription.id) ? null : activeSubscription;
   // Тематические чаты — только по категориям целей участника (решение владельца 24.10)
   // + чаты, открытые вручную из админки (14.11)
   const extra = live ? (await prisma.user.findUnique({ where: { id: userId }, select: { extraTopics: true } }))?.extraTopics ?? [] : [];
