@@ -92,6 +92,7 @@ async function shiftSubscription(userId: bigint, months: number) {
   if (months <= 0) return 'без изменений';
   const sub = await prisma.subscription.findFirst({ where: { userId, status: { in: ['prestart', 'active', 'past_due', 'canceled_at_period_end'] } }, orderBy: { createdAt: 'desc' } });
   if (!sub) return 'действующей подписки нет';
+  if (sub.giftFromChallengeStart) return 'доступ продлится вместе с челленджем';
   if (sub.priceVariant === 'tribute') return 'подписка в Tribute — сдвинуть можно только там';
   await prisma.$transaction([
     prisma.subscription.update({

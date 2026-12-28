@@ -160,6 +160,7 @@ model Subscription {
   nextChargeDate         DateTime?          @db.Date
   providerSubscriptionId String?
   tributeExpiresAt       DateTime?
+  giftFromChallengeStart Boolean            @default(false)
   providerLocked         Boolean            @default(false)
   /**
    * Данные покупателя из уведомления оплаты (AccountId, токен карты) — для API платёжного провайдера

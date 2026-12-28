@@ -1025,6 +1025,36 @@ describe('подарочная ссылка (11.11)', () => {
     expect(after.nextChargeDate!.toISOString().slice(0, 10)).toBe('2027-01-28');
     expect((await api('GET', '/api/membership', 1981)).body.membership.goalLimit).toBe(3);
   });
+
+  it('открывает доступ одному участнику на 30 дней от выбранного старта', async () => {
+    clock.set('2026-12-28T09:00:00Z');
+    const { giftLinkOnce } = await import('../src/modules/grant');
+    const label = 'one-month-from-challenge-test';
+    await giftLinkOnce(label, 'm1', 1, 1, undefined, true);
+    const invite = await prisma.setting.findUniqueOrThrow({ where: { key: `gift.once.${label}` } });
+    const { code } = invite.value as { code: string };
+    await start(1982);
+    await start(1983);
+
+    expect((await api('POST', '/api/gift/redeem', 1982, { code })).body).toMatchObject({ ok: true, until: null });
+    expect((await api('GET', '/api/me', 1982)).body.membership).toMatchObject({ status: 'reserved', tariffId: 'm1', startChosen: false });
+    expect((await api('POST', '/api/gift/redeem', 1983, { code })).status).toBe(403);
+
+    const { refreshSubscriptionStatuses } = await import('../src/modules/billing');
+    clock.set('2027-01-12T09:00:00Z');
+    await refreshSubscriptionStatuses();
+    expect((await api('GET', '/api/subscription', 1982)).body.subscription).toMatchObject({ status: 'canceled_at_period_end', paidUntil: null, autoRenew: false });
+    expect((await api('POST', '/api/membership/start', 1982, { date: '2027-01-20' })).body).toMatchObject({ startsOn: '2027-01-20', endsOn: '2027-02-18' });
+
+    clock.set('2027-02-18T09:00:00Z');
+    await refreshSubscriptionStatuses();
+    expect((await api('GET', '/api/me', 1982)).body.membership).toMatchObject({ startChosen: true });
+    expect((await api('GET', '/api/subscription', 1982)).body.subscription).toMatchObject({ status: 'canceled_at_period_end', paidUntil: '2027-02-19' });
+    clock.set('2027-02-19T09:00:00Z');
+    expect((await api('GET', '/api/me', 1982)).body.membership).toBeNull();
+    await refreshSubscriptionStatuses();
+    expect((await api('GET', '/api/subscription', 1982)).body.subscription.status).toBe('expired');
+  });
 });
 
 describe('оплата из бота (12.11)', () => {

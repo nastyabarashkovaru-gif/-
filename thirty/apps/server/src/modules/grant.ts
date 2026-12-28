@@ -24,6 +24,7 @@ export async function grantAccess(userId: bigint, tariffId: string, months: numb
 async function grantAccessInTransaction(
   tx: Tx, userId: bigint, tariffId: string, months: number, note: string,
   activeAccessMessage = 'У участницы уже есть действующая подписка',
+  giftFromChallengeStart = false,
 ) {
   if (!Number.isInteger(months) || months < 1 || months > 12) throw badRequest('bad_months', 'Срок — от 1 до 12 месяцев');
   const user = await tx.user.findUnique({ where: { id: userId } });
@@ -41,17 +42,21 @@ async function grantAccessInTransaction(
     data: {
       userId, tariffId: tariff.id, renewalPrice: 0, priceVariant: 'promo', autoRenew: false, nextChargeDate: null,
       status: subscriptionStatusOn({ today, paidFromFlow: month, paidThroughFlow: through, autoRenew: false, nextChargeDate: null }),
-      paidFromFlow: toDbDate(month), paidThroughFlow: toDbDate(through),
+      paidFromFlow: toDbDate(month), paidThroughFlow: toDbDate(through), giftFromChallengeStart,
       canceledAt: now, cancelReason: GIFT_REASON, providerDeactivatedAt: now, providerCustomer: { source: GIFT_REASON, note: note.slice(0, 200) },
     },
   });
   const flow = await ensureFlow(month, tx);
   const existing = await tx.flowMembership.findUnique({ where: { userId_flowId: { userId, flowId: flow.id } } });
   if (!existing) await tx.flowMembership.create({ data: { userId, flowId: flow.id, subscriptionId: sub.id, tariffId: tariff.id } });
-  else if (existing.status === 'revoked') await reviveMembership(tx, existing.id, sub.id, tariff.id);
+  else if (existing.status === 'revoked') {
+    await reviveMembership(tx, existing.id, sub.id, tariff.id);
+    if (giftFromChallengeStart) await tx.flowMembership.update({ where: { id: existing.id }, data: { startsOn: null } });
+  }
+  else if (giftFromChallengeStart && existing.startsOn) throw conflict('challenge_already_exists', 'В этом месяце у тебя уже есть челлендж. Напиши в поддержку — поможем');
   else await tx.flowMembership.update({ where: { id: existing.id }, data: { subscriptionId: sub.id, tariffId: tariff.id } });
   await tx.user.update({ where: { id: userId }, data: { onboardingStage: 'paid' } });
-  return { ok: true, until: addMonths(through, 1) };
+  return { ok: true, until: giftFromChallengeStart ? null : addMonths(through, 1) };
 }
 
 /** Разовая выдача по нику (просьба владелицы) — при запуске сервера, один раз на ник */
@@ -106,18 +111,19 @@ async function extendAccess(subId: string, tariffId: string, months: number) {
 }
 
 type GiftLink = {
-  tariffId: string; months: number; note: string; expiresAt?: string;
+  tariffId: string; months: number; note: string; expiresAt?: string; giftFromChallengeStart?: boolean;
   usedBy?: string | null; usedAt?: string | null; multi?: boolean; maxUses?: number | null; users?: string[];
 };
 const giftKey = (code: string) => `gift.link.${code}`;
 
 /** maxUses: null — общая ссылка без лимита, 1 — одноразовая. */
-export async function createGiftLink(tariffId: string, months: number, note: string, maxUses: number | null = 1, expiresAt?: string, db: Tx = prisma) {
+export async function createGiftLink(tariffId: string, months: number, note: string, maxUses: number | null = 1, expiresAt?: string, db: Tx = prisma, giftFromChallengeStart = false) {
   const code = randomBytes(9).toString('base64url');
-  const shared = maxUses === null || maxUses > 1;
+  const shared = giftFromChallengeStart || maxUses === null || maxUses > 1;
   const value: GiftLink = {
     tariffId, months, note, usedBy: '',
     ...(expiresAt ? { expiresAt } : {}),
+    ...(giftFromChallengeStart ? { giftFromChallengeStart } : {}),
     ...(shared ? { multi: true, maxUses, users: [] } : {}),
   };
   await db.setting.create({ data: { key: giftKey(code), value } });
@@ -150,6 +156,7 @@ async function redeemSharedGift(userId: bigint, key: string) {
     const result = await grantAccessInTransaction(
       tx, userId, gift.tariffId, gift.months, `общая ссылка: ${gift.note}`,
       'У тебя уже есть доступ к клубу 💜 Если нужно продлить — напиши в поддержку',
+      gift.giftFromChallengeStart,
     );
     if (unlimited) await tx.setting.create({ data: { key: claimKey, value: true } });
     else await tx.setting.update({ where: { key }, data: { value: { ...gift, users: [...users, uid] } } });
@@ -184,13 +191,13 @@ export async function redeemGift(userId: bigint, code: string) {
 }
 
 /** Разовая подарочная ссылка по просьбе владелицы — создаётся при запуске один раз, ссылка пишется в лог */
-export async function giftLinkOnce(name: string, tariffId: string, months: number, maxUses: number | null = 1, validDays?: number) {
+export async function giftLinkOnce(name: string, tariffId: string, months: number, maxUses: number | null = 1, validDays?: number, giftFromChallengeStart = false) {
   const key = `gift.once.${name}`;
   const invite = await serializable(async (tx) => {
     const stored = await tx.setting.findUnique({ where: { key } });
     if (stored) return stored.value as { code: string; expiresAt?: string };
     const expiresAt = validDays === undefined ? undefined : new Date(clock.now().getTime() + validDays * 86_400_000).toISOString();
-    const code = await createGiftLink(tariffId, months, name, maxUses, expiresAt, tx);
+    const code = await createGiftLink(tariffId, months, name, maxUses, expiresAt, tx, giftFromChallengeStart);
     const value = { code, ...(expiresAt ? { expiresAt } : {}) };
     await tx.setting.create({ data: { key, value } });
     return value;

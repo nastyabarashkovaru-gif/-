@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  addMonths, chargeDateFor, coverage, fromDbDate, humanDate, localDate, offerActive, offerMsLeft, planPurchase, planRenewal, quote,
+  addDays, addMonths, chargeDateFor, coverage, fromDbDate, humanDate, localDate, offerActive, offerMsLeft, planPurchase, planRenewal, quote,
   subscriptionStatusOn, toDbDate, type ISODate,
 } from '@thirty/domain';
 import type { Payment, Prisma, Subscription, Tariff } from '@prisma/client';
@@ -13,7 +13,7 @@ import { paymentProvider } from '../payments';
 import { sharesCloudPaymentsTerminal } from '../payments/cloudpayments';
 import { isCloudPaymentsHostedUrl } from '../payments/cloudpaymentsGateway';
 import type { ParsedWebhook, SubscriptionRef } from '../payments/types';
-import { ensureFlow } from './flows';
+import { ensureFlow, memberWindow } from './flows';
 import { redeemOnPayment } from './promos';
 import { campaignSalesWindow } from './decemberCampaign';
 import { track } from './analytics';
@@ -250,7 +250,7 @@ export async function createCheckout(userId: bigint, tariffId: string, idempoten
  */
 export async function blockingSubscription(userId: bigint, firstFlow: ISODate, db: Tx | typeof prisma = prisma) {
   const live = await db.subscription.findMany({ where: { userId, status: { in: [...LIVE_STATUSES] } } });
-  return live.find((s) => !(s.status === 'canceled_at_period_end' && !s.autoRenew && fromDbDate(s.paidThroughFlow) < firstFlow)) ?? null;
+  return live.find((s) => s.giftFromChallengeStart || !(s.status === 'canceled_at_period_end' && !s.autoRenew && fromDbDate(s.paidThroughFlow) < firstFlow)) ?? null;
 }
 
 export function appUrl(startParam: string) {
@@ -695,6 +695,7 @@ export async function resumeAutoRenew(userId: bigint) {
   const sub = await prisma.subscription.findFirst({ where: { userId, status: 'canceled_at_period_end' } });
   if (!sub) throw notFound('no_subscription');
   if (sub.priceVariant === 'tribute') throw badRequest('tribute_subscription', 'Подпиской можно управлять в боте Tribute');
+  if (sub.giftFromChallengeStart) throw badRequest('gift_subscription', 'Подарочный доступ не продлевается автоматически');
   const ref = refOf(sub);
   if (ref) await paymentProvider().setActive(ref, true);
   const today = localDate(clock.now(), await getSetting('flow.timezone'));
@@ -741,11 +742,18 @@ export async function markRefunded(paymentId: string, source: 'provider' | 'admi
 /** Ежедневная сверка статусов подписок по календарю (past_due, expired) */
 export async function refreshSubscriptionStatuses() {
   const tz = await getSetting('flow.timezone');
-  const today = localDate(clock.now(), tz);
+  const now = clock.now();
+  const today = localDate(now, tz);
   const subs = await prisma.subscription.findMany({ where: { status: { in: [...LIVE_STATUSES] }, tributeExpiresAt: null } });
   const changed: { id: string; from: string; to: string }[] = [];
   for (const s of subs) {
-    const next = subscriptionStatusOn({ today, paidFromFlow: fromDbDate(s.paidFromFlow), paidThroughFlow: fromDbDate(s.paidThroughFlow), autoRenew: s.autoRenew, nextChargeDate: s.nextChargeDate ? fromDbDate(s.nextChargeDate) : null });
+    let next: Subscription['status'];
+    if (s.giftFromChallengeStart) {
+      const membership = await prisma.flowMembership.findFirst({ where: { subscriptionId: s.id, status: { not: 'revoked' } }, include: { flow: true } });
+      next = membership && memberWindow(membership, now).phase !== 'finished' ? s.status : 'expired';
+    } else {
+      next = subscriptionStatusOn({ today, paidFromFlow: fromDbDate(s.paidFromFlow), paidThroughFlow: fromDbDate(s.paidThroughFlow), autoRenew: s.autoRenew, nextChargeDate: s.nextChargeDate ? fromDbDate(s.nextChargeDate) : null });
+    }
     if (next !== s.status) {
       await prisma.subscription.update({ where: { id: s.id }, data: { status: next } });
       if (next === 'expired') await track({ userId: s.userId, eventName: 'subscription_expired', tariffId: s.tariffId, dedupeKey: `subscription_expired:${s.id}` });
@@ -758,6 +766,8 @@ export async function refreshSubscriptionStatuses() {
 
 export async function subscriptionSummary(userId: bigint) {
   const sub = await prisma.subscription.findFirst({ where: { userId }, include: { tariff: true }, orderBy: { createdAt: 'desc' } });
+  const giftMembership = sub?.giftFromChallengeStart ? await prisma.flowMembership.findFirst({ where: { subscriptionId: sub.id, status: { not: 'revoked' } }, include: { flow: true } }) : null;
+  const giftWindow = giftMembership?.startsOn ? memberWindow(giftMembership) : null;
   const payments = await prisma.payment.findMany({ where: { userId, status: { in: ['paid', 'refunded', 'failed', 'disputed'] } }, orderBy: { createdAt: 'desc' }, take: 50 });
   return {
     subscription: sub
@@ -773,11 +783,11 @@ export async function subscriptionSummary(userId: bigint) {
           regularPrice: quote(sub.tariff, false).price,
           autoRenew: sub.autoRenew,
           paidFrom: fromDbDate(sub.paidFromFlow),
-          paidUntil: sub.tributeExpiresAt ? localDate(sub.tributeExpiresAt, await getSetting('flow.timezone')) : addMonths(fromDbDate(sub.paidThroughFlow), 1),
+          paidUntil: sub.giftFromChallengeStart ? (giftWindow ? addDays(giftWindow.end, 1) : null) : sub.tributeExpiresAt ? localDate(sub.tributeExpiresAt, await getSetting('flow.timezone')) : addMonths(fromDbDate(sub.paidThroughFlow), 1),
           nextCharge: sub.autoRenew && sub.nextChargeDate ? { date: fromDbDate(sub.nextChargeDate), amount: sub.renewalPrice } : null,
           // Оплачено через Tribute: продление и отмена — в Tribute, доступ — пока человек в чате клуба
           viaTribute: sub.priceVariant === 'tribute',
-          canResume: sub.status === 'canceled_at_period_end' && !sub.cancelReason?.startsWith('refund') && paymentProvider().name !== 'cloudpayments',
+          canResume: !sub.giftFromChallengeStart && sub.status === 'canceled_at_period_end' && !sub.cancelReason?.startsWith('refund') && paymentProvider().name !== 'cloudpayments',
         }
       : null,
     payments: payments.map((p) => ({ id: p.id, kind: p.kind, amount: p.amount, status: p.status, paidAt: p.paidAt, createdAt: p.createdAt })),

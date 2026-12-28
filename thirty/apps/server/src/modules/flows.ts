@@ -79,19 +79,21 @@ export async function currentMembership(userId: bigint, db: Tx | typeof prisma =
   const now = clock.now();
   const list = await db.flowMembership.findMany({
     where: { userId, status: { not: 'revoked' }, OR: [{ subscriptionId: null }, { subscription: { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: now } }] } }] },
-    include: { flow: true },
+    include: { flow: true, subscription: { select: { giftFromChallengeStart: true, status: true } } },
     orderBy: [{ startsOn: 'asc' }, { flow: { startsOn: 'asc' } }],
   });
-  if (!list.length) return null;
-  const active = list.find((m) => memberWindow(m, now).phase === 'active');
+  const available = list.filter((m) => !m.subscription?.giftFromChallengeStart ||
+    (m.subscription.status !== 'expired' && memberWindow(m, now).phase !== 'finished'));
+  if (!available.length) return null;
+  const active = available.find((m) => memberWindow(m, now).phase === 'active');
   if (active) return active;
-  const upcoming = list.filter((m) => memberWindow(m, now).phase === 'upcoming').sort((a, b) => (memberWindow(a, now).start < memberWindow(b, now).start ? -1 : 1))[0];
+  const upcoming = available.filter((m) => memberWindow(m, now).phase === 'upcoming').sort((a, b) => (memberWindow(a, now).start < memberWindow(b, now).start ? -1 : 1))[0];
   if (upcoming) {
-    const finished = [...list].reverse().find((m) => memberWindow(m, now).phase === 'finished');
+    const finished = [...available].reverse().find((m) => memberWindow(m, now).phase === 'finished');
     if (finished && !finished.finalSubmittedAt) return finished;
     return upcoming;
   }
-  return list[list.length - 1];
+  return available[available.length - 1];
 }
 
 /**
@@ -116,7 +118,7 @@ export async function planningMembership(userId: bigint): Promise<(FlowMembershi
 /** Следующий 30-дневный челлендж при действующей подписке: «контейнер» — месяц, следующий за окончанием текущего */
 async function createNextChallenge(userId: bigint, m: FlowMembership & { flow: Flow }, currentEnd: ISODate) {
   const { LIVE_STATUSES } = await import('./billing');
-  const sub = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] } }, orderBy: { createdAt: 'desc' } });
+  const sub = await prisma.subscription.findFirst({ where: { userId, status: { in: [...LIVE_STATUSES] }, giftFromChallengeStart: false }, orderBy: { createdAt: 'desc' } });
   if (!sub) return null;
   let month = `${addDays(currentEnd, 1).slice(0, 7)}-01`;
   for (let i = 0; i < 3; i++) {
