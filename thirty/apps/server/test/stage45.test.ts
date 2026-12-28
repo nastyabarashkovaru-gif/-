@@ -210,6 +210,36 @@ describe('чаты (критерий №7)', () => {
   });
 });
 
+it('разовая сверка удаляет из общего чата только бывших платных участников без доступа', async () => {
+  clock.set('2026-12-28T10:00:00Z');
+  const { cleanUpExpiredClubMembers } = await import('../src/jobs/clubChatCleanup');
+  const door = await prisma.telegramChat.create({ data: { kind: 'flow', title: '30 дней ЧАТ', telegramChatId: -10044n } });
+  const topic = await prisma.telegramChat.create({ data: { kind: 'topic', topic: 'blog', title: 'Блог', telegramChatId: -10045n } });
+  for (const [id, status, flow] of [[8120, 'expired', NOV], [8121, 'past_due', '2026-12-01'], [8122, 'expired', NOV], [8123, 'expired', NOV]] as const) {
+    await prisma.user.create({ data: { id, firstName: 'Тест' } });
+    const month = new Date(flow);
+    const sub = await prisma.subscription.create({ data: { userId: id, tariffId: 'm1', status, renewalPrice: 999, paidFromFlow: month, paidThroughFlow: month } });
+    await prisma.payment.create({ data: { userId: id, subscriptionId: sub.id, kind: 'initial', amount: 999, status: 'paid', paidAt: month, idempotencyKey: `club-cleanup-${id}` } });
+    await prisma.chatMembership.create({ data: { userId: id, chatId: door.id, status: 'joined' } });
+  }
+  await prisma.payment.create({ data: { userId: 8122, kind: 'renewal', status: 'disputed', amount: 999, idempotencyKey: 'club-cleanup-disputed' } });
+  await prisma.chatMembership.create({ data: { userId: 8120, chatId: topic.id, status: 'joined' } });
+  const removed = new Set<number>();
+  setTelegramTransport(async (method, body) => {
+    calls.push({ method, body });
+    if (method === 'getChat') return { type: 'supergroup', title: '30 дней ЧАТ' } as never;
+    if (method === 'getMe') return { id: 999 } as never;
+    if (method === 'unbanChatMember') { removed.add(Number(body.user_id)); return true as never; }
+    if (Number(body.user_id) === 999 || Number(body.user_id) === 8123) return { status: 'administrator', can_restrict_members: true } as never;
+    return { status: removed.has(Number(body.user_id)) ? 'left' : 'member' } as never;
+  });
+  const summary = { candidates: 2, removed: 1, alreadyAbsent: 0, protected: 1, failed: 0 };
+  expect(await cleanUpExpiredClubMembers()).toEqual(summary);
+  expect(await cleanUpExpiredClubMembers()).toEqual(summary);
+  expect(calls.filter((c) => c.method === 'unbanChatMember')).toEqual([{ method: 'unbanChatMember', body: { chat_id: -10044, user_id: 8120, only_if_banned: false } }]);
+  expect(await prisma.chatMembership.findUnique({ where: { chatId_userId: { chatId: topic.id, userId: 8120n } } })).toMatchObject({ status: 'joined' });
+});
+
 describe('бадди (критерий №8)', () => {
   it('админ может найти, вручную объединить и распустить пару без автоподбора', async () => {
     clock.set('2026-11-12T09:00:00Z');
