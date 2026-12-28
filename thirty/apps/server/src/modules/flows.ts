@@ -76,6 +76,7 @@ export function challengeInfo(m: { startsOn: Date | null; flow: Flow; timezone?:
  * пока не подведены итоги), иначе последний завершённый (для финала и архива).
  */
 export async function currentMembership(userId: bigint, db: Tx | typeof prisma = prisma): Promise<(FlowMembership & { flow: Flow }) | null> {
+  if (await (await import('./clubBillingAccess')).clubBillingBlocked(userId)) return null;
   const now = clock.now();
   const list = await db.flowMembership.findMany({
     where: { userId, status: { not: 'revoked' }, OR: [{ subscriptionId: null }, { subscription: { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: now } }] } }] },

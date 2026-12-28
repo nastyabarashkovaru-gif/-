@@ -12,6 +12,7 @@ import { runFlowChains, runMeetingChains, runPostPurchaseChains, runPrePurchaseC
 import { deliverPaymentAccess } from '../modules/paymentAccess';
 import { maintainVerifiedTribute, reconcileTributeSubscribers } from '../modules/tributeBilling';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from './holidayBroadcasts';
+import { config } from '../config';
 
 const LOCK_ID = 30_300_030;
 
@@ -29,7 +30,12 @@ export const TASKS: Task[] = [
   { name: 'buddy', everyMin: 5, run: buddyMatching },
   { name: 'leaderboard', everyMin: 10, run: leaderboards },
   { name: 'finalize', everyMin: 30, run: finalizeFlows },
-  { name: 'chats-cleanup', everyMin: 60, run: removeExpiredMembers },
+  { name: 'chats-cleanup', everyMin: 15, run: async () => {
+    if (config.NODE_ENV !== 'production' || config.DEMO_MODE) return removeExpiredMembers();
+    const summary = await (await import('./clubBillingEnforcement')).enforceClubBilling();
+    if (summary && summary.chats.some((chat) => chat.removed || chat.failed)) console.log('[club-billing-enforcement-scheduled]', JSON.stringify(summary));
+    return summary;
+  } },
   { name: 'chains-pre', everyMin: 1, run: () => runPrePurchaseChains() },
   { name: 'holiday-broadcasts', everyMin: 1, run: runHolidayBroadcasts },
   { name: 'december-challenge-broadcast', everyMin: 1, run: runDecemberChallengeBroadcast },

@@ -46,6 +46,7 @@ export async function canEditGoals(m: MembershipFull, _now = clock.now()): Promi
 }
 
 async function loadOwnMembership(userId: bigint, membershipId: string): Promise<MembershipFull> {
+  if (await (await import('./clubBillingAccess')).clubBillingBlocked(userId)) throw forbidden('no_membership', 'Доступ откроется после оплаты');
   const m = await prisma.flowMembership.findUnique({ where: { id: membershipId }, include: { flow: true } });
   if (!m || m.userId !== userId) throw notFound('membership_not_found');
   return m;
