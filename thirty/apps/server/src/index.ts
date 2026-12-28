@@ -39,9 +39,13 @@ async function main() {
   void import('./lib/telegram').then((m) => m.fixMigratedChats()).catch((e) => console.warn('[telegram] migrate', e));
   await setupAdminBot();
   if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
-    void import('./jobs/clubChatCleanup').then((m) => m.cleanUpExpiredClubMembers())
-      .then((result) => { if (result) console.log('[club-chat-cleanup-2026-12-28]', JSON.stringify(result)); })
-      .catch((error: Error) => console.warn('[club-chat-cleanup-2026-12-28] failed', error.message));
+    void import('./jobs/clubChatCleanup').then(async (m) => {
+      await Promise.all([
+        m.auditClubChatAccess().then((result) => { if (result) console.log('[club-chat-access-audit-2026-12-28]', JSON.stringify(result)); }),
+        m.auditReportedClubMember().then((result) => { if (result) console.log('[club-chat-access-example-2026-12-28]', JSON.stringify(result)); }),
+      ]);
+    })
+      .catch((error: Error) => console.warn('[club-chat-access-audit-2026-12-28] failed', error.message));
   }
   if (process.env.CHAIN_TEST) {
     const { chainTestUsers } = await import('./modules/chainTest');
