@@ -63,6 +63,7 @@ describe('CloudPayments', () => {
       const bot = await app.inject({ method: 'GET', url: `/pay/new/${payToken(BigInt(U), 'm6')}` });
       expect(bot.statusCode).toBe(302);
       expect(bot.headers.location).toBe(hosted);
+      expect(bot.headers['cache-control']).toBe('no-store');
       expect(orders[1]).toMatchObject({ recurrent: { period: 6, startDate: '2027-04-28T09:00:00' } });
 
       const path = '/api/payments/cloudpayments-gateway/pay';
@@ -72,6 +73,10 @@ describe('CloudPayments', () => {
       expect(paid.json()).toEqual({ code: 0 });
       expect(await prisma.flowMembership.count()).toBe(3);
       expect(await prisma.paymentAccessDelivery.count()).toBe(1);
+      const activeAccess = await app.inject({ method: 'GET', url: `/pay/new/${payToken(BigInt(U), 'm6')}` });
+      expect(activeAccess.body).toContain('Подписка уже действует');
+      expect(activeAccess.body).not.toContain('Не получилось открыть оплату');
+      expect(orders).toHaveLength(2);
     } finally {
       config.CP_GATEWAY_CHECKOUT_ON = saved.gateway;
       config.CP_HOSTED_CHECKOUT_ON = saved.hosted;

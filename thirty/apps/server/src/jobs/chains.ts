@@ -5,7 +5,7 @@ import { prisma } from '../db';
 import { memberTz, memberWindow } from '../modules/flows';
 import { pushNotification } from '../modules/notifications';
 import { getSetting, feature } from '../settings';
-import { sendTemplate } from '../modules/bot';
+import { JOIN_FOLLOWUP_WINDOW_MS, joinFollowupKey, sendTemplate } from '../modules/bot';
 import { LIVE_STATUSES, startOffer } from '../modules/billing';
 import { generateCard } from '../modules/cards';
 import { nextMarketingStart, promoWindow, userMarketingStart } from '../modules/promos';
@@ -55,39 +55,51 @@ const FLOW_EVE_HOUR = 12;
 const AUTO_OFFER_AFTER_MIN = 10;
 /** «Ознакомился, как вступить?» не нажали — второе сообщение приходит само через 7 минут после приветствия */
 const AUTO_HOW_TO_JOIN_MIN = 7;
-const AUTO_HOW_TO_JOIN_WINDOW_MIN = 60;
 /** Давние /start (до появления правила) таймер не получают: им остаются сообщения 10–11 перед стартом потока */
 const AUTO_OFFER_WINDOW_MIN = 24 * 60;
 
-/**
- * Дожимная цепочка до оплаты (ТЗ владельца 25.10).
- * 02–07 — от первого показа предложения с таймером (PriceOffer intro, время на сервере), 08–09 — после окончания акции.
- * Если человек нажал /start и за 10 минут не открыл тарифы, таймер запускается сам — цепочка идёт и ему.
- * 10–11 — за 2 и 1 день до старта ближайшего потока (в 12:00 по времени потока, задним числом не шлём).
- * Перед каждой отправкой — проверка оплаты; дедупликация по ключу; согласие на рекламу и блокировка бота — в sendTemplate.
- */
-export async function runPrePurchaseChains(now = clock.now(), send: Send = sendTemplate) {
+/** «Как вступить» отправляется в течение ограниченного окна после реального приветствия. */
+export async function runWelcomeFollowups(now = clock.now(), send: Send = sendTemplate) {
+  const summary = { due: 0, sent: 0, failed: 0 };
+  if (!(await feature('chain_prepurchase'))) return summary;
+  const excluded = await chainTestUsers();
+  const visits = await prisma.user.findMany({
+    where: {
+      marketingOptIn: true, allowsWrite: true, botBlocked: false, deletedAt: null,
+      chainStartedAt: { gt: new Date(now.getTime() - JOIN_FOLLOWUP_WINDOW_MS), lte: minutesAgo(now, AUTO_HOW_TO_JOIN_MIN) },
+      payments: { none: { status: 'paid', kind: 'initial', test: false } },
+      subscriptions: { none: { status: { in: [...LIVE_STATUSES] }, test: false } },
+    },
+    select: { id: true, chainStartedAt: true },
+  });
+  for (const visit of visits) {
+    const startedAt = visit.chainStartedAt;
+    if (!startedAt || excluded.has(String(visit.id))) continue;
+    if (await prisma.botMessageLog.findFirst({ where: {
+      userId: visit.id, templateKey: 'how_to_join', status: { in: ['sent', 'pending'] }, sentAt: { gte: startedAt },
+    }, select: { id: true } })) continue;
+    summary.due++;
+    try {
+      const result = await send(visit.id, 'how_to_join', {}, joinFollowupKey(visit.id, startedAt));
+      if (result === 'sent') summary.sent++;
+      if (result === 'failed') summary.failed++;
+    } catch {
+      summary.failed++;
+    }
+  }
+  return summary;
+}
+
+/** Отправляет личные сообщения от таймера предложения и календарные напоминания до покупки. */
+export async function runPrePurchaseChains(now = clock.now(), send: Send = sendTemplate, includeWelcomeFollowups = true) {
   if (!(await feature('chain_prepurchase'))) return;
+  if (includeWelcomeFollowups) await runWelcomeFollowups(now, send);
   const tpl = await templates();
   const on = (k: string) => Boolean(tpl.get(k)?.enabled);
   const paid = await payers();
   const vars = await priceVars();
   // В режиме проверки цепочки владельцу сообщения приходят по /start подряд — расписание их не дублирует
   for (const id of await chainTestUsers()) paid.add(id);
-
-  // «Как вступить» само через 7 минут после приветствия, если человек не нажал «Ознакомился, как вступить?» (12.11).
-  // Окно — час: давним /start при выкладке ничего не досылаем
-  // С 14.11 — от последнего /start (chainStartedAt): каждый новый заход запускает цепочку заново
-  const howTo = await prisma.user.findMany({
-    where: { marketingOptIn: true, chainStartedAt: { gt: minutesAgo(now, AUTO_HOW_TO_JOIN_WINDOW_MIN), lte: minutesAgo(now, AUTO_HOW_TO_JOIN_MIN) } },
-    select: { id: true, chainStartedAt: true },
-  });
-  for (const h of howTo) {
-    if (paid.has(h.id.toString())) continue;
-    const since = h.chainStartedAt!;
-    if (await prisma.botMessageLog.findFirst({ where: { userId: h.id, templateKey: 'how_to_join', sentAt: { gte: since } } })) continue;
-    await send(h.id, 'how_to_join', {}, `how_to_join:auto:${h.id}:${since.getTime()}`);
-  }
 
   // Оплата не завершилась (14.11): открыла оплату и за 5 минут не оплатила — «Оплатить ещё раз» (тот же тариф),
   // зарубежная карта, другой тариф, поддержка. Один раз в сутки; окно — час, старые незавершённые не трогаем
