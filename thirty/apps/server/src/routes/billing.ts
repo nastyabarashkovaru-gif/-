@@ -7,7 +7,7 @@ import { requireUser } from '../auth/telegram';
 import { clock } from '../clock';
 import { config, isProd } from '../config';
 import { prisma } from '../db';
-import { badRequest, forbidden, jsonSafe, notFound } from '../http';
+import { badRequest, forbidden, HttpError, jsonSafe, notFound } from '../http';
 import { parse } from '../lib/validate';
 import { paymentProvider } from '../payments';
 import { signMock } from '../payments/mock';
@@ -229,6 +229,7 @@ export async function billingRoutes(app: FastifyInstance) {
    * Согласие с офертой и ПДн — нажатием (текст об этом в сообщении с тарифами).
    */
   app.get<{ Params: { token: string } }>('/pay/new/:token', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
     if (config.BOT_TRIBUTE_ONLY) return reply.header('cache-control', 'no-store').redirect(currentTributeCheckout(), 302);
     const page = (body: string) => reply.header('content-type', 'text/html; charset=utf-8').send(payPageHtml(body));
     const { readPayToken, markPickClick } = await import('../modules/botPay');
@@ -238,15 +239,19 @@ export async function billingRoutes(app: FastifyInstance) {
       const { recordConsents } = await import('../modules/users');
       await recordConsents(t.userId, { kinds: ['offer', 'personal_data'], granted: true });
       const r = await createCheckout(t.userId, t.tariffId, `bot-${t.tariffId}-${Math.floor(Date.now() / 3_600_000)}`);
-      await markPickClick(t.userId);
       // Аналитика (14.11): из какого сообщения и по какой кнопке — метка в ссылке (m — запись журнала, k — кнопка)
       const q = req.query as { m?: string; k?: string };
-      const { trackButtonClick } = await import('../modules/bot');
-      if (q.m && q.k) await trackButtonClick(t.userId, q.m, q.k, { paymentId: r.paymentId }).catch(() => undefined);
-      await track({ userId: t.userId, eventName: 'bot_pay_click', tariffId: t.tariffId, metadata: { paymentId: r.paymentId, tracked: Boolean(q.m && q.k) } });
-      if (isCloudPaymentsHostedUrl(r.url)) await track({ userId: t.userId, eventName: 'pay_page_view', tariffId: t.tariffId, metadata: { paymentId: r.paymentId }, dedupeKey: `pay_page_view:${r.paymentId}` });
+      if (q.m && q.k) await (await import('../modules/bot')).trackButtonClick(t.userId, q.m, q.k, { paymentId: r.paymentId }).catch(() => undefined);
+      void (async () => {
+        await markPickClick(t.userId);
+        await track({ userId: t.userId, eventName: 'bot_pay_click', tariffId: t.tariffId, metadata: { paymentId: r.paymentId, tracked: Boolean(q.m && q.k) } });
+        if (isCloudPaymentsHostedUrl(r.url)) await track({ userId: t.userId, eventName: 'pay_page_view', tariffId: t.tariffId, metadata: { paymentId: r.paymentId }, dedupeKey: `pay_page_view:${r.paymentId}` });
+      })().catch(() => console.warn('[bot-checkout] click analytics unavailable'));
       return reply.redirect(r.url, 302);
     } catch (e) {
+      if (e instanceof HttpError && e.code === 'already_subscribed') {
+        return page(`<h2>Подписка уже действует</h2><p>Твой доступ открыт. Можно вернуться в приложение.</p><a class="btn" href="${appUrl('')}">Открыть приложение</a>`);
+      }
       const msg = (e as Error).message || 'Не получилось открыть оплату';
       return page(`<h2>Не получилось открыть оплату</h2><p>${esc(msg)}</p><a class="btn" href="${appUrl('')}">Открыть приложение</a>`);
     }

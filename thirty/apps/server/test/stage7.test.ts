@@ -96,7 +96,7 @@ it('показывает декабрьские сообщения и перек
   expect(join).toMatchObject({ method: 'sendPhoto', body: { photo: expect.stringMatching(/bot-join-december-2026\.jpg$/) } });
   expect(join.body.caption).toContain('<b>ВХОД СЕЙЧАС — ВСЕГО 33/день (999₽ /мес)</b>');
   expect(join.body.caption).toContain('<b>ЖМИ КНОПКУ НИЖЕ:</b>');
-  expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
+  expect(join.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'КУПИТЬ ВХОД 🔥', callback_data: expect.stringMatching(/^choose_tariff:/) });
 
   clock.set('2026-12-14T18:44:00Z');
   await runPrePurchaseChains();
@@ -128,7 +128,7 @@ it('показывает декабрьские сообщения и перек
   expect(newYearJoin.body.caption).toContain('ВХОД СЕЙЧАС —\nВСЕГО 33/день (999₽ /мес)');
   expect(newYearJoin.body.caption).toContain('к челленджу открываются сразу после оплаты');
   expect(newYearJoin.body.reply_markup.inline_keyboard).toEqual([
-    [{ text: 'Хочу вступить! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) }],
+    [{ text: 'КУПИТЬ ВХОД 🔥', callback_data: expect.stringMatching(/^choose_tariff:/) }],
     [{ text: 'Отзывы', url: expect.stringMatching(/^https:\/\/t\.me\/\+/) }],
     [{ text: 'Поддержка', url: expect.stringMatching(/^https:\/\/t\.me\//) }],
   ]);
@@ -716,6 +716,35 @@ describe('дожимная цепочка до оплаты', () => {
     expect((await prisma.priceOffer.findFirstOrThrow({ where: { userId: 310n, kind: 'intro' } })).startedAt).toEqual(at(10));
   });
 
+  it('через семь минут без клика присылает второе сообщение во всех четырёх периодах', async () => {
+    const { runWelcomeFollowups } = await import('../src/jobs/chains');
+    const app = await getApp();
+    const periods = [
+      ['2026-12-04T09:00:00Z', 313, 'bot-join-december-2026.jpg'],
+      ['2026-12-28T09:00:00Z', 314, 'holiday-gift.jpg'],
+      ['2027-01-04T09:00:00Z', 315, 'bot-join-january-2027.jpg'],
+      ['2027-01-12T09:00:00Z', 316, 'bot-rules.jpg'],
+    ] as const;
+    for (const [date, id, photo] of periods) {
+      clock.set(date);
+      await start(id);
+      calls = [];
+      clock.set(new Date(Date.parse(date) + 419_000));
+      expect((await runWelcomeFollowups()).sent).toBe(0);
+      expect(calls).toHaveLength(0);
+      clock.set(new Date(Date.parse(date) + 420_000));
+      expect((await runWelcomeFollowups()).sent).toBe(1);
+      const offer = calls.find(({ method, body }) => method === 'sendPhoto' && body.chat_id === id)!;
+      expect(offer.body.photo).toContain(photo);
+      expect(offer.body.reply_markup.inline_keyboard[0][0]).toMatchObject({ text: 'КУПИТЬ ВХОД 🔥', callback_data: expect.stringMatching(/^choose_tariff:/) });
+      expect((await runWelcomeFollowups()).sent).toBe(0);
+      await app.inject({ method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret }, payload: {
+        callback_query: { id: `join-after-auto-${id}`, from: { id }, data: 'how_to_join', message: { chat: { id } } },
+      } });
+      expect(calls.filter(({ method }) => method === 'sendPhoto')).toHaveLength(1);
+    }
+  });
+
   it('каждый новый /start некупившей — цепочка заново с нуля; купившей — не трогаем (14.11)', async () => {
     clock.set('2026-10-21T09:00:00Z');
     await start(320);
@@ -1078,7 +1107,7 @@ describe('оплата из бота (12.11)', () => {
       await tap('how_to_join');
       const how = calls.find((c) => String(c.body.text ?? c.body.caption).includes('Ого, смело'))!;
       const button = how.body.reply_markup.inline_keyboard[0][0];
-      expect(button).toEqual({ text: 'ХОЧУ ВСТУПИТЬ! 😍', callback_data: expect.stringMatching(/^choose_tariff:/) });
+      expect(button).toEqual({ text: 'КУПИТЬ ВХОД 🔥', callback_data: expect.stringMatching(/^choose_tariff:/) });
 
       calls = [];
       await tap(button.callback_data);

@@ -6,7 +6,7 @@ import type { BotMessageTemplate } from '@prisma/client';
 import { clock } from '../clock';
 import { prisma, isUniqueViolation } from '../db';
 import { openAppButton, telegramPostFromLink, tg, TelegramError } from '../lib/telegram';
-import { CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, JOIN_CLUB_BUTTON_TEXT, NEW_YEAR_JOIN_BUTTONS, NEW_YEAR_WELCOME_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
+import { BUY_ENTRY_BUTTON_TEXT, CHAIN_TEMPLATES, DEFAULT_TEMPLATES, HOW_TO_JOIN_BUTTONS, HOW_TO_JOIN_TEXT, NEW_YEAR_JOIN_BUTTONS, NEW_YEAR_WELCOME_BUTTONS, PAYMENT_CONFIRMED_APP_TEXT, REVIEWS_BUTTON, TARIFFS_PICK_BUTTONS, TARIFFS_PICK_IMAGE, TARIFFS_PICK_TEXT, TOGETHER_LINE, WELCOME_BUTTONS, WELCOME_IMAGE, WELCOME_TEXT } from './templates';
 import { campaignPeriod, decemberBotMessage } from './decemberCampaign';
 import { holidayFollowup, holidayOpening } from './holidayMessages';
 import { DECEMBER_ANNOUNCEMENT_KEY, DECEMBER_CHALLENGE_BROADCASTS, DECEMBER_CHALLENGE_START_DAY, challengeBroadcastPrefix } from './decemberChallengeBroadcast';
@@ -21,6 +21,17 @@ const LEGACY_TRIBUTE_CHECKOUT_URL = 'https://web.tribute.tg/s/1bGq';
 export async function seedTemplates() {
   for (const t of DEFAULT_TEMPLATES) {
     await prisma.botMessageTemplate.upsert({ where: { key: t.key }, create: { ...t, approved: false }, update: {} });
+  }
+  const welcomeFollowupRevision = 'maintenance.welcomeFollowupDec30';
+  if (!(await prisma.setting.findUnique({ where: { key: welcomeFollowupRevision } }))) {
+    const { getSetting, setSetting } = await import('../settings');
+    const features = await getSetting('features');
+    if (features.chain_prepurchase === false) await setSetting('features', { ...features, chain_prepurchase: true });
+    const join = await prisma.botMessageTemplate.findUniqueOrThrow({ where: { key: 'how_to_join' } });
+    const buttons = (join.buttons as { text: string; callback?: string; screen?: string }[]).map((button) =>
+      button.callback === 'choose_tariff' || button.screen === 'tariffs' ? { ...button, text: BUY_ENTRY_BUTTON_TEXT } : button);
+    await prisma.botMessageTemplate.update({ where: { key: join.key }, data: { buttons, enabled: true } });
+    await prisma.setting.create({ data: { key: welcomeFollowupRevision, value: { chainWasDisabled: features.chain_prepurchase === false, templateWasDisabled: !join.enabled } } });
   }
   const holidayCardsRevision = 'maintenance.holidayBroadcastCardsV1';
   const refreshHolidayCards = !(await prisma.setting.findUnique({ where: { key: holidayCardsRevision } }));
@@ -599,6 +610,9 @@ export async function restartChain(userId: bigint) {
   return true;
 }
 
+export const JOIN_FOLLOWUP_WINDOW_MS = 60 * 60_000;
+export const joinFollowupKey = (userId: bigint, startedAt: Date) => `how_to_join:auto:${userId}:${startedAt.getTime()}`;
+
 export async function sendTemplate(userId: bigint, key: string, vars: Record<string, string | number>, dedupeKey: string, previewAt?: Date): Promise<'sent' | 'skipped' | 'failed'> {
   const tpl = await prisma.botMessageTemplate.findUnique({ where: { key } });
   if (!tpl || !tpl.enabled) return 'skipped';
@@ -650,7 +664,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
       .map((b) => {
         const joinsClub = b.callback === 'choose_tariff' || (b.screen === 'tariffs' && tpl.isMarketing);
         if (key === 'how_to_join' && (joinsClub || b.screen === 'tariffs')) {
-          return { text: newYearJoin ? b.text : JOIN_CLUB_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
+          return { text: BUY_ENTRY_BUTTON_TEXT, callback_data: `choose_tariff:${short}` };
         }
         const paymentLink = b.url && (
           /^\{pay_(?:m1|m3|m6|again|tribute)\}$/.test(b.url) ||
@@ -717,7 +731,7 @@ export async function sendTemplate(userId: bigint, key: string, vars: Record<str
     await prisma.botMessageLog.update({ where: { id }, data: { status: 'sent' } });
   } catch (e) {
     const err = e as TelegramError;
-    if (dedupeKey.startsWith('holiday:') && err.code === 429 && !photoPosted) {
+    if ((dedupeKey.startsWith('holiday:') || dedupeKey.startsWith('how_to_join:auto:')) && err.code === 429 && !photoPosted) {
       await prisma.botMessageLog.delete({ where: { id } });
       return 'failed';
     }
@@ -870,7 +884,11 @@ export async function handleUpdate(update: TgUpdate) {
       const w = await prisma.botMessageLog.findFirst({ where: { userId, templateKey: 'welcome', status: 'sent' }, orderBy: { sentAt: 'desc' } });
       if (w && !w.clickedAt) await prisma.botMessageLog.update({ where: { id: w.id }, data: { clickedAt: clock.now() } });
       if (w) await track({ userId, eventName: 'bot_button_click', metadata: { template: 'welcome', logId: w.id, key: 'cb:how_to_join' } });
-      await sendTemplate(userId, 'how_to_join', {}, `how_to_join:${userId}:${clock.now().getTime()}`);
+      const now = clock.now();
+      const user = await prisma.user.findUnique({ where: { id: userId }, select: { chainStartedAt: true } });
+      const visit = user?.chainStartedAt;
+      const key = visit && now.getTime() - visit.getTime() < JOIN_FOLLOWUP_WINDOW_MS ? joinFollowupKey(userId, visit) : `how_to_join:${userId}:${now.getTime()}`;
+      await sendTemplate(userId, 'how_to_join', {}, key);
     }
     return;
   }
@@ -953,8 +971,6 @@ export async function handleUpdate(update: TgUpdate) {
       const u = await prisma.user.findUnique({ where: { id: userId } });
       if (u) await handleStartParam(u, safe);
     }
-    // Каждый /start некупившей — вся цепочка заново с нуля (14.11): «как вступить» через 7 минут, новый таймер скидки, 02–15, свой старт
-    if (!testing) await restartChain(userId);
     const tpl = await prisma.botMessageTemplate.findUnique({ where: { key: 'welcome' } });
     // Сообщение 1 — на каждый /start, как в прежнем боте; запись в журнале — только первая (для аналитики)
     await prisma.botMessageLog.create({ data: { userId, templateKey: 'welcome', dedupeKey: `welcome:${userId}`, status: 'sent', sentAt: clock.now() } }).catch((e) => {
@@ -981,6 +997,7 @@ export async function handleUpdate(update: TgUpdate) {
       }
     }
     if (testing) runChainTest(userId);
+    else await restartChain(userId);
     return;
   }
   if (cmd === '/stop') {

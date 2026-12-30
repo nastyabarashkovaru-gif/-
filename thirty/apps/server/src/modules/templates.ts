@@ -35,6 +35,7 @@ export const WELCOME_BUTTONS = [
   { text: 'Задать вопрос', url: '{support_url}' },
 ];
 export const JOIN_CLUB_BUTTON_TEXT = 'ХОЧУ ВСТУПИТЬ! 😍';
+export const BUY_ENTRY_BUTTON_TEXT = 'КУПИТЬ ВХОД 🔥';
 export const NEW_YEAR_WELCOME_BUTTONS = [
   { text: JOIN_CLUB_BUTTON_TEXT, callback: 'how_to_join' },
   { ...REVIEWS_BUTTON, text: 'Читать отзывы' },
@@ -44,10 +45,10 @@ export const PAYMENT_CONFIRMED_APP_TEXT = 'Оплата подтверждена
 export const TARIFFS_PICK_IMAGE = '{public_url}/img/tariffs-compare-h.jpg';
 const SUPPORT_BUTTON = { text: 'Поддержка', url: '{support_url}' };
 export const HOW_TO_JOIN_BUTTONS = [
-  { text: JOIN_CLUB_BUTTON_TEXT, callback: 'choose_tariff' }, REVIEWS_BUTTON, SUPPORT_BUTTON,
+  { text: BUY_ENTRY_BUTTON_TEXT, callback: 'choose_tariff' }, REVIEWS_BUTTON, SUPPORT_BUTTON,
 ];
 export const NEW_YEAR_JOIN_BUTTONS = [
-  { text: 'Хочу вступить! 😍', callback: 'choose_tariff' }, { ...REVIEWS_BUTTON, text: 'Отзывы' }, SUPPORT_BUTTON,
+  { text: BUY_ENTRY_BUTTON_TEXT, callback: 'choose_tariff' }, { ...REVIEWS_BUTTON, text: 'Отзывы' }, SUPPORT_BUTTON,
 ];
 export const TOGETHER_LINE = 'И помни: расти и двигаться вместе всегда быстрее и легче, чем в одиночку! Помести себя в заряженное окружение!';
 /** Выбор тарифа прямо в боте (12.11): кнопки ведут сразу на оплату */

@@ -56,9 +56,10 @@ async function main() {
     void import('./modules/demoAnalytics').then((m) => m.ensureDemoAnalytics()).catch((e) => console.warn('[demo] analytics', e));
   }
   if (config.PAYMENT_PROVIDER === 'cloudpayments' && !config.CP_GATEWAY_CHECKOUT_ON) await checkCloudPaymentsKeys();
-  if (config.SCHEDULER) startScheduler();
+  const stopScheduler = config.SCHEDULER ? startScheduler() : undefined;
   const stop = async () => {
     stopClubBilling?.();
+    stopScheduler?.();
     await app.close();
     await prisma.$disconnect();
     process.exit(0);

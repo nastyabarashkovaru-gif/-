@@ -13,6 +13,7 @@ import { deliverPaymentAccess } from '../modules/paymentAccess';
 import { maintainVerifiedTribute, reconcileTributeSubscribers } from '../modules/tributeBilling';
 import { runDecemberChallengeBroadcast, runHolidayBroadcasts } from './holidayBroadcasts';
 import { config } from '../config';
+import { startPrePurchaseWorkers } from './prePurchaseWorker';
 
 const LOCK_ID = 30_300_030;
 
@@ -31,7 +32,7 @@ export const TASKS: Task[] = [
   { name: 'leaderboard', everyMin: 10, run: leaderboards },
   { name: 'finalize', everyMin: 30, run: finalizeFlows },
   ...(config.NODE_ENV !== 'production' || config.DEMO_MODE ? [{ name: 'chats-cleanup', everyMin: 15, run: removeExpiredMembers }] : []),
-  { name: 'chains-pre', everyMin: 1, run: () => runPrePurchaseChains() },
+  ...(config.NODE_ENV !== 'production' || config.DEMO_MODE ? [{ name: 'chains-pre', everyMin: 1, run: () => runPrePurchaseChains() }] : []),
   { name: 'holiday-broadcasts', everyMin: 1, run: runHolidayBroadcasts },
   { name: 'december-challenge-broadcast', everyMin: 1, run: runDecemberChallengeBroadcast },
   { name: 'chains-post', everyMin: 30, run: () => runPostPurchaseChains() },
@@ -97,7 +98,8 @@ export async function tick() {
 
 export function startScheduler() {
   console.info('[scheduler] started');
+  const stopPrePurchase = config.NODE_ENV === 'production' && !config.DEMO_MODE ? startPrePurchaseWorkers() : undefined;
   const timer = setInterval(() => void tick(), 60_000);
   void tick();
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); stopPrePurchase?.(); };
 }
