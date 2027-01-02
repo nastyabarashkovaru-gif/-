@@ -149,14 +149,19 @@ export async function onJoinRequest(tgChatId: number, tgUserId: number, link?: {
   // Канал полезных материалов (14.11): без доступа никого не отклоняем — заявка висит, владелица смотрит сама
   const shouldDecline = strict || (ours && chat.kind !== 'channel');
   const action = allowed ? 'approve' : shouldDecline ? 'decline' : 'leave';
+  if (action !== 'leave') {
+    try {
+      await tg(allowed ? 'approveChatJoinRequest' : 'declineChatJoinRequest', { chat_id: tgChatId, user_id: tgUserId });
+    } catch (error) {
+      if (!(error instanceof TelegramError) || error.code === 429 || error.code >= 500) throw error;
+      if (!allowed || !/USER_ALREADY_PARTICIPANT|already a (?:participant|member)/i.test(error.description)) {
+        console.warn('[chats] join request rejected by Telegram', error.code, error.description);
+        return;
+      }
+    }
+  }
   console.log(`[chats] заявка ${tgUserId} в «${chat.title}»: ссылка ${ours ? 'бота' : link?.creator ? `от ${link.creator.id}` : link ? 'без автора' : 'нет'}${link?.name ? ` (${link.name})` : ''} → ${action === 'approve' ? 'одобрена' : action === 'decline' ? 'отклонена (нет доступа)' : 'оставлена (нет доступа, чужая ссылка)'}`);
   if (action === 'leave') return;
-  try {
-    await tg(allowed ? 'approveChatJoinRequest' : 'declineChatJoinRequest', { chat_id: tgChatId, user_id: tgUserId });
-  } catch (e) {
-    console.warn('[chats] join request', (e as Error).message);
-    return;
-  }
   if (allowed) {
     await prisma.chatMembership.upsert({
       where,

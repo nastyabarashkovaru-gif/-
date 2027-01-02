@@ -287,7 +287,7 @@ it('блокирует неоплаченный доступ во всех ча�
 it('ручной доступ к чатам выдаёт персональные приглашения без создания подписки', async () => {
   clock.set('2027-01-02T18:00:00Z');
   const { config } = await import('../src/config');
-  const { sendInitialRequestedClubChatGrant } = await import('../src/modules/clubChatGrant');
+  const { sendInitialRequestedClubChatGrant, recoverInitiallyRequestedClubChatGrant } = await import('../src/modules/clubChatGrant');
   const { accessibleChats, onJoinRequest } = await import('../src/modules/chats');
   const { enforceClubBilling } = await import('../src/jobs/clubBillingEnforcement');
   await prisma.user.create({ data: { id: 8140, firstName: 'Роза', username: 'rozakhalilova' } });
@@ -316,6 +316,39 @@ it('ручной доступ к чатам выдаёт персональны�
     expect(calls.filter(({ method }) => method === 'approveChatJoinRequest').map(({ body }) => body.user_id)).toEqual([8140]);
     expect(await enforceClubBilling()).toMatchObject({ accountsBlocked: 0 });
     expect(calls.filter(({ method }) => method === 'banChatMember')).toHaveLength(0);
+
+    let channelJoined = false;
+    setTelegramTransport(async (method, body) => {
+      calls.push({ method, body });
+      if (method === 'getChatMember') return { status: body.chat_id === -10060 || (body.chat_id === -10061 && channelJoined) ? 'member' : 'left' } as never;
+      if (method === 'approveChatJoinRequest') {
+        if (body.chat_id === -10062) throw new TelegramError(method, 400, 'Bad Request: HIDE_REQUESTER_MISSING');
+        channelJoined = true;
+      }
+      if (method === 'createChatInviteLink') return { invite_link: 'https://t.me/+new-grant' } as never;
+      return true as never;
+    });
+    expect(await recoverInitiallyRequestedClubChatGrant()).toMatchObject({
+      joined: 2, invitations: 1, delivered: true, failed: 0,
+      statuses: expect.arrayContaining([{ chat: 'Канал', status: 'approved' }, { chat: 'Блог', status: 'new_invite' }]),
+    });
+    expect(calls.filter(({ method }) => method === 'sendMessage').at(-1)?.body.reply_markup).toEqual({ inline_keyboard: [[{ text: 'Блог', url: 'https://t.me/+new-grant' }]] });
+    expect(await recoverInitiallyRequestedClubChatGrant()).toBeNull();
+    expect(await prisma.subscription.count()).toBe(0);
+
+    let attempts = 0;
+    setTelegramTransport(async (method) => {
+      if (method === 'approveChatJoinRequest' && ++attempts === 1) throw new TypeError('fetch failed');
+      return true as never;
+    });
+    const app = await getApp();
+    const join = () => app.inject({
+      method: 'POST', url: '/api/telegram/webhook', headers: { 'x-telegram-bot-api-secret-token': webhookSecret },
+      payload: { chat_join_request: { chat: { id: -10062 }, from: { id: 8140 }, invite_link: { invite_link: 'https://t.me/+new-grant', creator: { id: 999 } } } },
+    });
+    expect((await join()).statusCode).toBe(503);
+    expect((await join()).statusCode).toBe(200);
+    expect(attempts).toBe(2);
   } finally {
     Object.assign(config, { TRIBUTE_VERIFIED_ACCESS: strict, BOT_TOKEN: token });
   }

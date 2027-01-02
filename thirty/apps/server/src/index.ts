@@ -43,6 +43,9 @@ async function main() {
     void import('./modules/clubChatGrant').then((m) => m.sendInitialRequestedClubChatGrant())
       .then((result) => { if (result) console.log('[club-chat-grant-2027-01-02]', JSON.stringify(result)); })
       .catch(() => console.warn('[club-chat-grant-2027-01-02] failed'));
+    void import('./modules/clubChatGrant').then((m) => m.recoverInitiallyRequestedClubChatGrant())
+      .then((result) => { if (result) console.log('[club-chat-recovery-2027-01-02]', JSON.stringify(result)); })
+      .catch(() => console.warn('[club-chat-recovery-2027-01-02] failed'));
     const { startClubBillingEnforcement, inspectReportedSabinaCharge } = await import('./jobs/clubBillingEnforcement');
     if (config.SCHEDULER) stopClubBilling = startClubBillingEnforcement();
     void inspectReportedSabinaCharge()
