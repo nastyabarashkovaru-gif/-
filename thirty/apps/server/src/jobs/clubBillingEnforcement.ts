@@ -2,7 +2,7 @@ import { addDays, localDate, startOfLocalDay } from '@thirty/domain';
 import { clock } from '../clock';
 import { prisma } from '../db';
 import { tg, TelegramError } from '../lib/telegram';
-import { BILLING_BLOCKED, hasClubBillingAccess } from '../modules/clubBillingAccess';
+import { BILLING_BLOCKED, grantedClubChatIds, hasClubBillingAccess } from '../modules/clubBillingAccess';
 import { isGatewayCheckout } from '../modules/billing';
 import { cloudPaymentsInvoiceStatus } from '../payments/cloudpayments';
 import { getSetting } from '../settings';
@@ -42,8 +42,12 @@ async function reconcileClubChats() {
   for (const row of recorded) membershipByChat.get(row.chatId)?.set(row.userId, row);
   const absenceCutoff = now.getTime() - 24 * 60 * 60_000;
   const unpaid = new Set<bigint>();
+  const protectedChats = new Map<bigint, string[]>();
   for (const id of allUsers) {
-    if (!pending.has(id) && !(await hasClubBillingAccess(id, now))) unpaid.add(id);
+    if (!pending.has(id) && !(await hasClubBillingAccess(id, now))) {
+      unpaid.add(id);
+      protectedChats.set(id, await grantedClubChatIds(id));
+    }
   }
 
   const summary = {
@@ -55,6 +59,7 @@ async function reconcileClubChats() {
     const counts = { title: chat.title, removed: 0, failed: 0 };
     const chatId = Number(chat.telegramChatId);
     for (const userId of unpaid) {
+      if (protectedChats.get(userId)?.includes(chat.id)) continue;
       const recordedMembership = membershipByChat.get(chat.id)?.get(userId);
       if (recordedMembership?.status === BILLING_BLOCKED ||
         (recordedMembership?.status === BILLING_ABSENT && recordedMembership.updatedAt.getTime() > absenceCutoff)) continue;
@@ -73,7 +78,7 @@ async function reconcileClubChats() {
           }
           continue;
         }
-        if (!ordinaryMember || member.user?.is_bot || await hasClubBillingAccess(userId)) continue;
+        if (!ordinaryMember || member.user?.is_bot || await hasClubBillingAccess(userId) || (await grantedClubChatIds(userId)).includes(chat.id)) continue;
         const where = { chatId_userId: { chatId: chat.id, userId } };
         const accepted = await tg<boolean>('banChatMember', { ...target, revoke_messages: false });
         if (!accepted) throw new Error('club_ban_rejected');

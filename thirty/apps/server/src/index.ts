@@ -40,6 +40,9 @@ async function main() {
   await setupAdminBot();
   let stopClubBilling: (() => void) | undefined;
   if (config.NODE_ENV === 'production' && !config.DEMO_MODE && process.env.RAILWAY_SERVICE_NAME === 'thirty') {
+    void import('./modules/clubChatGrant').then((m) => m.sendInitialRequestedClubChatGrant())
+      .then((result) => { if (result) console.log('[club-chat-grant-2027-01-02]', JSON.stringify(result)); })
+      .catch(() => console.warn('[club-chat-grant-2027-01-02] failed'));
     const { startClubBillingEnforcement, inspectReportedSabinaCharge } = await import('./jobs/clubBillingEnforcement');
     if (config.SCHEDULER) stopClubBilling = startClubBillingEnforcement();
     void inspectReportedSabinaCharge()

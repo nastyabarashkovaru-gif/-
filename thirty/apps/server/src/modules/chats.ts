@@ -9,7 +9,7 @@ import { getSetting } from '../settings';
 import { openAppButton, tg, TelegramError } from '../lib/telegram';
 import { track } from './analytics';
 import { LIVE_STATUSES } from './billing';
-import { BILLING_BLOCKED, clubBillingBlocked, hasClubBillingAccess } from './clubBillingAccess';
+import { BILLING_BLOCKED, clubBillingBlocked, grantedClubChatIds, hasClubBillingAccess } from './clubBillingAccess';
 
 const FLOW_CHAT_GRACE_DAYS = 7;
 
@@ -19,7 +19,8 @@ const FLOW_CHAT_GRACE_DAYS = 7;
  * — тематические чаты: любому с действующей оплаченной подпиской.
  */
 export async function accessibleChats(userId: bigint, now = clock.now()): Promise<TelegramChat[]> {
-  if (await clubBillingBlocked(userId)) return [];
+  const granted = await grantedClubChatIds(userId);
+  if (await clubBillingBlocked(userId)) return granted.length ? prisma.telegramChat.findMany({ where: { id: { in: granted }, active: true, telegramChatId: { not: null } } }) : [];
   const tz = await getSetting('flow.timezone');
   const today = localDate(now, tz);
   const accessUntil = { OR: [{ tributeExpiresAt: null }, { tributeExpiresAt: { gt: now } }] };
@@ -49,6 +50,7 @@ export async function accessibleChats(userId: bigint, now = clock.now()): Promis
       active: true,
       telegramChatId: { not: null },
       OR: [
+        ...(granted.length ? [{ id: { in: granted } }] : []),
         { kind: 'flow', flowId: { in: flowIds } },
         ...(topics.length ? [{ kind: 'topic' as const, topic: { in: topics } }] : []),
         // Информационный канал — всем с оплаченным доступом (действующая подписка или участие в потоке)
@@ -66,14 +68,15 @@ export async function accessibleChats(userId: bigint, now = clock.now()): Promis
 
 /** Персональная ссылка-заявка: вступление только через проверку оплаты ботом (chat_join_request) */
 export async function inviteLinkFor(userId: bigint, chatId: string, { fromApp = false } = {}) {
-  if (config.TRIBUTE_VERIFIED_ACCESS && !fromApp) throw forbidden('miniapp_required', 'Запроси приглашение в разделе «Моё сообщество»');
+  const granted = (await grantedClubChatIds(userId)).includes(chatId);
+  if (config.TRIBUTE_VERIFIED_ACCESS && !fromApp && !granted) throw forbidden('miniapp_required', 'Запроси приглашение в разделе «Моё сообщество»');
   const chats = await accessibleChats(userId);
   const chat = chats.find((c) => c.id === chatId);
   if (!chat) throw forbidden('no_access', 'Чат доступен только участникам с оплаченным доступом');
   const where = { chatId_userId: { chatId, userId } };
   let existing = await prisma.chatMembership.findUnique({ where });
   if (existing?.status === BILLING_BLOCKED && chat.telegramChatId) {
-    if (!(await hasClubBillingAccess(userId))) throw forbidden('no_access', 'Доступ к чату откроется после оплаты');
+    if (!granted && !(await hasClubBillingAccess(userId))) throw forbidden('no_access', 'Доступ к чату откроется после оплаты');
     await tg('unbanChatMember', { chat_id: Number(chat.telegramChatId), user_id: Number(userId), only_if_banned: true });
     await prisma.chatMembership.updateMany({ where: { chatId, userId, status: BILLING_BLOCKED }, data: { status: 'removed', inviteLink: null } });
     existing = await prisma.chatMembership.findUnique({ where });
@@ -84,7 +87,7 @@ export async function inviteLinkFor(userId: bigint, chatId: string, { fromApp = 
   const ttlHours = await getSetting('chats.inviteTtlHours');
   const reusableLink = (membership: typeof existing) => {
     if (!membership?.inviteLink || !isTelegramInvite(membership.inviteLink)) return null;
-    if (config.TRIBUTE_VERIFIED_ACCESS && !membership.invitedFromApp) return null;
+    if (config.TRIBUTE_VERIFIED_ACCESS && !membership.invitedFromApp && !granted) return null;
     return membership.updatedAt.getTime() > clock.now().getTime() - (ttlHours - 1) * 3600_000 ? membership.inviteLink : null;
   };
   let url = reusableLink(existing);
@@ -138,7 +141,8 @@ export async function onJoinRequest(tgChatId: number, tgUserId: number, link?: {
   const personalInvite = strict && ours && link
     ? await prisma.chatMembership.findUnique({ where, select: { inviteLink: true, invitedFromApp: true } })
     : null;
-  const allowedOrigin = !strict || Boolean(personalInvite?.invitedFromApp && personalInvite.inviteLink === link?.invite_link);
+  const allowedOrigin = !strict || Boolean(personalInvite && personalInvite.inviteLink === link?.invite_link &&
+    (personalInvite.invitedFromApp || (await grantedClubChatIds(userId)).includes(chat.id)));
   const allowed = allowedOrigin && (await accessibleChats(userId)).some((c) => c.id === chat.id);
   // 14.11: Tribute чатами не управляет — оплатившим одобряем заявку по любой ссылке.
   // Без доступа: по нашей личной ссылке — отклоняем, по чужой — оставляем владелице (решит вручную)

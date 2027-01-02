@@ -7,6 +7,13 @@ import { memberWindow } from './flows';
 
 export const BILLING_BLOCKED = 'billing_blocked';
 
+export const clubChatGrantKey = (userId: bigint) => `club.chatGrant.${userId}`;
+
+export async function grantedClubChatIds(userId: bigint): Promise<string[]> {
+  const saved = await prisma.setting.findUnique({ where: { key: clubChatGrantKey(userId) }, select: { value: true } });
+  return Array.isArray(saved?.value) ? saved.value.filter((id): id is string => typeof id === 'string') : [];
+}
+
 /** Expired records and unstarted memberships from old monthly flows do not confer access. */
 export async function hasClubBillingAccess(userId: bigint, now = clock.now()) {
   if ((await getSetting('flow.observers')).includes(String(userId))) return true;

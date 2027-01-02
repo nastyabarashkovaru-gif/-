@@ -284,6 +284,43 @@ it('блокирует неоплаченный доступ во всех ча�
   expect(calls.find((c) => c.method === 'unbanChatMember')?.body).toMatchObject({ chat_id: -10052, user_id: 8130, only_if_banned: true });
 });
 
+it('ручной доступ к чатам выдаёт персональные приглашения без создания подписки', async () => {
+  clock.set('2027-01-02T18:00:00Z');
+  const { config } = await import('../src/config');
+  const { sendInitialRequestedClubChatGrant } = await import('../src/modules/clubChatGrant');
+  const { accessibleChats, onJoinRequest } = await import('../src/modules/chats');
+  const { enforceClubBilling } = await import('../src/jobs/clubBillingEnforcement');
+  await prisma.user.create({ data: { id: 8140, firstName: 'Роза', username: 'rozakhalilova' } });
+  await prisma.user.create({ data: { id: 8141, firstName: 'Другой участник' } });
+  for (const [kind, title, id] of [['flow', 'Общий', -10060], ['channel', 'Канал', -10061], ['topic', 'Блог', -10062], ['pending', 'Чужой чат', -10063]] as const) {
+    await prisma.telegramChat.create({ data: { kind, title, telegramChatId: id } });
+  }
+  setTelegramTransport(async (method, body) => {
+    calls.push({ method, body });
+    if (method === 'getChat') return { username: 'rozakhalilova' } as never;
+    if (method === 'getChatMember') return { status: 'left' } as never;
+    if (method === 'createChatInviteLink') return { invite_link: `https://t.me/+grant${Math.abs(Number(body.chat_id))}` } as never;
+    return true as never;
+  });
+  const strict = config.TRIBUTE_VERIFIED_ACCESS;
+  const token = config.BOT_TOKEN;
+  Object.assign(config, { TRIBUTE_VERIFIED_ACCESS: true, BOT_TOKEN: '999:test-token' });
+  try {
+    expect(await sendInitialRequestedClubChatGrant()).toEqual({ granted: 3, joined: 0, invitations: 3, failed: 0, delivered: true });
+    expect(await sendInitialRequestedClubChatGrant()).toBeNull();
+    expect(await prisma.subscription.count()).toBe(0);
+    expect((await accessibleChats(8140n)).map((chat) => chat.title).sort()).toEqual(['Блог', 'Канал', 'Общий']);
+    const invitation = { invite_link: 'https://t.me/+grant10061', creator: { id: 999 } };
+    await onJoinRequest(-10061, 8141, invitation);
+    await onJoinRequest(-10061, 8140, invitation);
+    expect(calls.filter(({ method }) => method === 'approveChatJoinRequest').map(({ body }) => body.user_id)).toEqual([8140]);
+    expect(await enforceClubBilling()).toMatchObject({ accountsBlocked: 0 });
+    expect(calls.filter(({ method }) => method === 'banChatMember')).toHaveLength(0);
+  } finally {
+    Object.assign(config, { TRIBUTE_VERIFIED_ACCESS: strict, BOT_TOKEN: token });
+  }
+});
+
 describe('бадди (критерий №8)', () => {
   it('админ может найти, вручную объединить и распустить пару без автоподбора', async () => {
     clock.set('2026-11-12T09:00:00Z');
