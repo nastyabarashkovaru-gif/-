@@ -246,6 +246,7 @@ export async function socialRoutes(app: FastifyInstance) {
       await handleUpdate(req.body as never);
     } catch (e) {
       req.log.error(e as Error);
+      if ((req.body as { chat_join_request?: unknown } | null)?.chat_join_request) return reply.status(503).send({ ok: false });
     }
     return reply.send({ ok: true });
   });
