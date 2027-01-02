@@ -957,6 +957,12 @@ export async function handleUpdate(update: TgUpdate) {
       await cancelStart(userId, msg.chat.id);
       return;
     }
+    if (payload === 'club_access') {
+      const result = await (await import('./clubChatGrant')).openGrantedClubChats(userId, msg.from.username);
+      if (!result?.delivered) await tg('sendMessage', { chat_id: msg.chat.id, text: result && result.joined === result.granted
+        ? 'Ты уже во всех доступных чатах «30 дней» 💜' : 'Приглашения пока недоступны. Напиши в поддержку.' });
+      return;
+    }
     if (payload === 'tribute' && config.TRIBUTE_VERIFIED_ACCESS) {
       await tg('sendMessage', {
         chat_id: msg.chat.id,
